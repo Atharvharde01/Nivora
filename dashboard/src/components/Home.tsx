@@ -1,11 +1,11 @@
 /**
  * NIVORA Trading Platform — Application Shell
  * Wraps the entire trading workspace inside AuthProvider + ProtectedRoute.
- * User-specific MarketProvider and PortfolioProvider mount ONLY for authenticated
- * sessions and unmount immediately upon logout or session expiry.
+ * Coordinates responsive Marketwatch drawer toggle between TopBar and Dashboard.
  */
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { AuthProvider } from "../context/AuthContext";
 import { MarketProvider } from "../context/MarketContext";
 import { PortfolioProvider } from "../context/PortfolioContext";
@@ -18,17 +18,40 @@ export interface HomeProps {
   onRedirectToSignup?: (url: string) => void;
 }
 
+const AuthenticatedShell: React.FC = () => {
+  const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
+  const { pathname } = useLocation();
+  const previousPathnameRef = useRef<string>(pathname);
+
+  useEffect(() => {
+    if (previousPathnameRef.current !== pathname) {
+      previousPathnameRef.current = pathname;
+      setIsWatchlistOpen(false);
+    }
+  }, [pathname]);
+
+  return (
+    <div className="nivora-shell">
+      <TopBar
+        isWatchlistOpen={isWatchlistOpen}
+        onToggleWatchlist={() => setIsWatchlistOpen((prev) => !prev)}
+      />
+      <Dashboard
+        isWatchlistOpen={isWatchlistOpen}
+        onCloseWatchlist={() => setIsWatchlistOpen(false)}
+      />
+      <OrderActionWindow />
+    </div>
+  );
+};
+
 export const Home: React.FC<HomeProps> = ({ onRedirectToSignup }) => {
   return (
     <AuthProvider onRedirectToSignup={onRedirectToSignup}>
       <ProtectedRoute onRedirectToSignup={onRedirectToSignup}>
         <MarketProvider>
           <PortfolioProvider>
-            <div className="nivora-shell">
-              <TopBar />
-              <Dashboard />
-              <OrderActionWindow />
-            </div>
+            <AuthenticatedShell />
           </PortfolioProvider>
         </MarketProvider>
       </ProtectedRoute>

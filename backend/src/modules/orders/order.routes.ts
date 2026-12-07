@@ -7,7 +7,10 @@ import {
   listOrdersQuerySchema,
   orderIdParamsSchema,
 } from "../../shared/validation/schemas";
-import { tradingRateLimiter } from "../../shared/security";
+import {
+  authenticatedReadRateLimiter,
+  tradingRateLimiter,
+} from "../../shared/security";
 
 export function createOrderRouter(
   controller: OrderController,
@@ -28,11 +31,13 @@ export function createOrderRouter(
   );
   router.get(
     "/",
+    authenticatedReadRateLimiter,
     validateRequest({ query: listOrdersQuerySchema }),
     controller.listOrders
   );
   router.get(
     "/:orderId",
+    authenticatedReadRateLimiter,
     validateRequest({ params: orderIdParamsSchema }),
     controller.getOrderById
   );

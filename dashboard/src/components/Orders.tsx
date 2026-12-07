@@ -11,7 +11,15 @@ import { OrdersApi } from "../api/client";
 import { OrderDto, formatRupees, paiseToRupees } from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { usePortfolio } from "../context/PortfolioContext";
+import {
+  computeBackoffDelayMs,
+  extractHttpRetryInfo,
+  isAbortError,
+  rateLimitCooldowns,
+} from "../utils/requestControl";
 import { ReceiptLong, Refresh } from "@mui/icons-material";
+
+const ORDERS_COOLDOWN_KEY = "orders:list";
 
 export const Orders: React.FC = () => {
   const { isAuthenticated, token } = useAuth();
@@ -48,12 +56,34 @@ export const Orders: React.FC = () => {
     sessionGen: number;
   }>({ error: null, sessionGen: 0 });
 
+  const [retryBlockedUntilMs, setRetryBlockedUntilMs] = useState<number | null>(null);
+  const [retryCooldownSec, setRetryCooldownSec] = useState<number>(0);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!retryBlockedUntilMs) {
+      setRetryCooldownSec(0);
+      return;
+    }
+    const tick = () => {
+      const remaining = retryBlockedUntilMs - Date.now();
+      if (remaining <= 0) {
+        setRetryBlockedUntilMs(null);
+        setRetryCooldownSec(0);
+      } else {
+        setRetryCooldownSec(Math.ceil(remaining / 1000));
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [retryBlockedUntilMs]);
 
   // Synchronously derived states: immediately null/empty when session does not match
   const activeSessionGen = authSessionGenRef.current;
@@ -86,6 +116,15 @@ export const Orders: React.FC = () => {
       return;
     }
 
+    const remainingCooldown = rateLimitCooldowns.getRemainingMs(ORDERS_COOLDOWN_KEY);
+    if (remainingCooldown > 0) {
+      const until = rateLimitCooldowns.getBlockedUntil(ORDERS_COOLDOWN_KEY);
+      if (isMountedRef.current && until) {
+        setRetryBlockedUntilMs(until);
+      }
+      return;
+    }
+
     const requestId = ++ordersRequestIdRef.current;
 
     if (isMountedRef.current) {
@@ -107,6 +146,8 @@ export const Orders: React.FC = () => {
       }
 
       if (res.success && res.data?.items) {
+        rateLimitCooldowns.clear(ORDERS_COOLDOWN_KEY);
+        setRetryBlockedUntilMs(null);
         setOrdersState({ items: res.data.items, sessionGen });
         setErrorState({ error: null, sessionGen });
       } else {
@@ -120,14 +161,25 @@ export const Orders: React.FC = () => {
       }
     } catch (err: unknown) {
       if (
+        isAbortError(err) ||
         !isMountedRef.current ||
         authSessionGenRef.current !== sessionGen ||
         ordersRequestIdRef.current !== requestId
       ) {
         return;
       }
+      const retryInfo = extractHttpRetryInfo(err, "Failed to load orders.");
+      if (retryInfo.isRateLimited) {
+        const delayMs = computeBackoffDelayMs(1, {
+          retryAfterMs: retryInfo.retryAfterMs,
+          baseDelayMs: 5000,
+          maxDelayMs: 60000,
+        });
+        const until = rateLimitCooldowns.setCooldown(ORDERS_COOLDOWN_KEY, delayMs);
+        setRetryBlockedUntilMs(until);
+      }
       setErrorState({
-        error: err instanceof Error ? err.message : "Failed to load orders.",
+        error: retryInfo.message,
         sessionGen,
       });
     } finally {
@@ -159,12 +211,16 @@ export const Orders: React.FC = () => {
               type="button"
               className="btn btn-grey"
               onClick={fetchOrders}
-              disabled={loading}
-              title="Refresh order history"
+              disabled={loading || retryCooldownSec > 0}
+              title={
+                retryCooldownSec > 0
+                  ? `Rate limited — wait ${retryCooldownSec}s`
+                  : "Refresh order history"
+              }
               style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
             >
               <Refresh sx={{ fontSize: 16 }} />
-              Refresh
+              {retryCooldownSec > 0 ? `Retry in ${retryCooldownSec}s` : "Refresh"}
             </button>
           )}
         </div>

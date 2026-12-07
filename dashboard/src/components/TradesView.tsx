@@ -10,7 +10,15 @@ import { TradesApi } from "../api/client";
 import { TradeDto, formatRupees, paiseToRupees } from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { usePortfolio } from "../context/PortfolioContext";
+import {
+  computeBackoffDelayMs,
+  extractHttpRetryInfo,
+  isAbortError,
+  rateLimitCooldowns,
+} from "../utils/requestControl";
 import { SwapHoriz, Refresh } from "@mui/icons-material";
+
+const TRADES_COOLDOWN_KEY = "trades:list";
 
 export const TradesView: React.FC = () => {
   const { isAuthenticated, token } = useAuth();
@@ -45,12 +53,34 @@ export const TradesView: React.FC = () => {
     sessionGen: number;
   }>({ error: null, sessionGen: 0 });
 
+  const [retryBlockedUntilMs, setRetryBlockedUntilMs] = useState<number | null>(null);
+  const [retryCooldownSec, setRetryCooldownSec] = useState<number>(0);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!retryBlockedUntilMs) {
+      setRetryCooldownSec(0);
+      return;
+    }
+    const tick = () => {
+      const remaining = retryBlockedUntilMs - Date.now();
+      if (remaining <= 0) {
+        setRetryBlockedUntilMs(null);
+        setRetryCooldownSec(0);
+      } else {
+        setRetryCooldownSec(Math.ceil(remaining / 1000));
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [retryBlockedUntilMs]);
 
   // Synchronously derived states: immediately empty when session does not match
   const activeSessionGen = authSessionGenRef.current;
@@ -83,6 +113,14 @@ export const TradesView: React.FC = () => {
       return;
     }
 
+    if (rateLimitCooldowns.isBlocked(TRADES_COOLDOWN_KEY)) {
+      const until = rateLimitCooldowns.getBlockedUntil(TRADES_COOLDOWN_KEY);
+      if (isMountedRef.current && until) {
+        setRetryBlockedUntilMs(until);
+      }
+      return;
+    }
+
     const requestId = ++tradesRequestIdRef.current;
 
     if (isMountedRef.current) {
@@ -102,6 +140,8 @@ export const TradesView: React.FC = () => {
       }
 
       if (res.success && res.data?.items) {
+        rateLimitCooldowns.clear(TRADES_COOLDOWN_KEY);
+        setRetryBlockedUntilMs(null);
         setTradesState({ items: res.data.items, sessionGen });
         setErrorState({ error: null, sessionGen });
       } else {
@@ -115,14 +155,25 @@ export const TradesView: React.FC = () => {
       }
     } catch (err: unknown) {
       if (
+        isAbortError(err) ||
         !isMountedRef.current ||
         authSessionGenRef.current !== sessionGen ||
         tradesRequestIdRef.current !== requestId
       ) {
         return;
       }
+      const retryInfo = extractHttpRetryInfo(err, "Failed to load trades.");
+      if (retryInfo.isRateLimited) {
+        const delayMs = computeBackoffDelayMs(1, {
+          retryAfterMs: retryInfo.retryAfterMs,
+          baseDelayMs: 5000,
+          maxDelayMs: 60000,
+        });
+        const until = rateLimitCooldowns.setCooldown(TRADES_COOLDOWN_KEY, delayMs);
+        setRetryBlockedUntilMs(until);
+      }
       setErrorState({
-        error: err instanceof Error ? err.message : "Failed to load trades.",
+        error: retryInfo.message,
         sessionGen,
       });
     } finally {
@@ -153,12 +204,16 @@ export const TradesView: React.FC = () => {
               type="button"
               className="btn btn-grey"
               onClick={fetchTrades}
-              disabled={loading}
-              title="Refresh trade history"
+              disabled={loading || retryCooldownSec > 0}
+              title={
+                retryCooldownSec > 0
+                  ? `Rate limited — wait ${retryCooldownSec}s`
+                  : "Refresh trade history"
+              }
               style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
             >
               <Refresh sx={{ fontSize: 16 }} />
-              Refresh
+              {retryCooldownSec > 0 ? `Retry in ${retryCooldownSec}s` : "Refresh"}
             </button>
           )}
         </div>

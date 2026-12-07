@@ -136,7 +136,15 @@ export function createApp(config: AppConfig): Express {
         "Origin",
         "X-Request-Id",
       ],
-      exposedHeaders: ["X-Request-Id", "Retry-After"],
+      exposedHeaders: [
+        "X-Request-Id",
+        "Retry-After",
+        "RateLimit-Limit",
+        "RateLimit-Remaining",
+        "RateLimit-Reset",
+      ],
+      // Cache CORS preflight OPTIONS responses for 10 minutes to eliminate redundant 5s preflight churn
+      maxAge: 600,
     })
   );
 

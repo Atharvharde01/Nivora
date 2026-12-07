@@ -1,43 +1,63 @@
+/**
+ * NIVORA Pricing Page — Honest Simulated Trading Access Overview
+ * No invented brokerage fees, commissions, or paid subscriptions.
+ */
+
 import React from "react";
+
+const PRICING_HIGHLIGHTS = [
+  {
+    value: "₹0",
+    title: "Account Opening & Maintenance",
+    description:
+      "Sign up with your name and email address using passwordless OTP. Zero signup fees and zero annual maintenance charges.",
+  },
+  {
+    value: "₹0",
+    title: "Simulated Orders & Charts",
+    description:
+      "Place unlimited simulated BUY and SELL market orders across 50 NSE equities and inspect all five candlestick timeframes free of cost.",
+  },
+  {
+    value: "₹10,00,000",
+    title: "Virtual Practice Capital",
+    description:
+      "Every new account is automatically provisioned with one active virtual practice account funded with ₹10,00,000 in simulated cash.",
+  },
+] as const;
 
 function Hero(): JSX.Element {
   return (
-    <div className="container">
-      <div className="row p-5 mt-5 border-bottom text-center">
-        <h1>Pricing</h1>
-        <h3 className="text-muted mt-3 fs-5">
-          Free equity investments and flat ₹20 traday and F&O trades
-        </h3>
-      </div>
-      <div className="row p-5 mt-5 text-center">
-        <div className="col-4 p-4">
-          <img src="media/images/pricingEquity.svg" alt="Free equity delivery" />
-          <h1 className="fs-3">Free equity delivery</h1>
-          <p className="text-muted">
-            All equity delivery investments (NSE, BSE), are absolutely free — ₹
-            0 brokerage.
+    <>
+      <section className="nivora-page-banner">
+        <div className="nivora-container">
+          <span className="nivora-badge nivora-badge-success" style={{ marginBottom: 14 }}>
+            Free Educational &amp; Practice Access
+          </span>
+          <h1>Simple, transparent simulated trading — completely free</h1>
+          <p>
+            NIVORA is a simulated stock-trading platform using virtual funds.
+            There are no brokerage fees, commissions, subscriptions, or hidden
+            charges.
           </p>
         </div>
-        <div className="col-4 p-4">
-          <img src="media/images/intradayTrades.svg" alt="Intraday and F&O trades" />
-          <h1 className="fs-3">Intraday and F&O trades</h1>
-          <p className="text-muted">
-            Flat Rs. 20 or 0.03% (whichever is lower) per executed order on
-            intraday trades across equity, currency, and commodity trades.
-          </p>
+      </section>
+
+      <section className="nivora-page-section">
+        <div className="nivora-container">
+          <div className="nivora-card-grid-3">
+            {PRICING_HIGHLIGHTS.map((item) => (
+              <div key={item.title} className="nivora-metric-box">
+                <div className="nivora-metric-value">{item.value}</div>
+                <div className="nivora-metric-label">{item.title}</div>
+                <p className="nivora-metric-caption">{item.description}</p>
+              </div>
+            ))}
+          </div>
         </div>
-        <div className="col-4 p-4">
-          <img src="media/images/pricingEquity.svg" alt="Free direct MF" />
-          <h1 className="fs-3">Free direct MF</h1>
-          <p className="text-muted">
-            All direct mutual fund investments are absolutely free — ₹ 0
-            commissions & DP charges.
-          </p>
-        </div>
-      </div>
-    </div>
+      </section>
+    </>
   );
 }
 
 export default Hero;
-

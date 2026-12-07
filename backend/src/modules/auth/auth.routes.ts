@@ -9,6 +9,7 @@ import {
   verifyOtpBodySchema,
 } from "../../shared/validation/schemas";
 import {
+  authLifecycleRateLimiter,
   otpRequestRateLimiter,
   otpVerifyRateLimiter,
   tokenRefreshRateLimiter,
@@ -38,16 +39,27 @@ export function createAuthRouter(
     authController.verifyOtp
   );
   router.post("/refresh", tokenRefreshRateLimiter, authController.refresh);
-  router.post("/logout", authController.logout);
+  router.post("/logout", authLifecycleRateLimiter, authController.logout);
 
   if (jwtService) {
     const authMiddleware = createAuthMiddleware(jwtService);
-    router.get("/me", authMiddleware, authController.getMe);
-    router.post("/logout-all", authMiddleware, authController.logoutAll);
-    router.get("/sessions", authMiddleware, authController.getSessions);
+    router.get("/me", authMiddleware, authLifecycleRateLimiter, authController.getMe);
+    router.post(
+      "/logout-all",
+      authMiddleware,
+      authLifecycleRateLimiter,
+      authController.logoutAll
+    );
+    router.get(
+      "/sessions",
+      authMiddleware,
+      authLifecycleRateLimiter,
+      authController.getSessions
+    );
     router.delete(
       "/sessions/:sessionId",
       authMiddleware,
+      authLifecycleRateLimiter,
       validateRequest({ params: sessionIdParamsSchema }),
       authController.revokeSession
     );

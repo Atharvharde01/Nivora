@@ -6,7 +6,7 @@
 import React from "react";
 import { Terminal, Code, VerifiedUser, Speed } from "@mui/icons-material";
 import { useAuth } from "../context/AuthContext";
-import { baseURL } from "../api/client";
+import { baseURL, frontendURL } from "../api/client";
 
 export const Apps: React.FC = () => {
   const { isAuthenticated, user, logout, isLoggingOut } = useAuth();
@@ -93,15 +93,22 @@ export const Apps: React.FC = () => {
           <div className="app-card-header">
             <Code sx={{ fontSize: 28, color: "#8B5CF6" }} />
             <div>
-              <h3 className="app-card-title">Simulated Trading Engine</h3>
-              <span className="app-badge">Phase 6.1</span>
+              <h3 className="app-card-title">NIVORA Platform</h3>
+              <span className="app-badge">Integrated</span>
             </div>
           </div>
           <p className="app-card-desc">
             Passwordless email OTP authentication, interactive candlestick charts, Marketwatch, and atomic virtual portfolio ledger.
           </p>
           <div className="app-card-footer">
-            <span className="api-status-pill online">Integrated</span>
+            <span className="api-status-pill online">Live</span>
+            <a
+              href={frontendURL}
+              className="btn btn-blue"
+              style={{ textDecoration: "none" }}
+            >
+              Public Website
+            </a>
           </div>
         </div>
       </div>

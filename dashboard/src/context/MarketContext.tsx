@@ -1,8 +1,9 @@
 /**
  * NIVORA Trading Platform — Market & Workspace Context
  * Manages the globally selected instrument (equity or synthetic index),
- * real-time synthetic indices overview with 5-second polling,
- * expandable index constituents cache, selected-equity quote polling,
+ * shared synthetic indices polling, expandable index constituents cache,
+ * selected-equity quote polling with debounce & cancellation,
+ * Page Visibility pausing, HTTP 429 Retry-After / exponential backoff,
  * and buy/sell order action window states.
  */
 
@@ -24,10 +25,23 @@ import {
   MarketIndexSummary,
   MarketIndexSymbol,
 } from "../api/types";
+import {
+  computeBackoffDelayMs,
+  extractHttpRetryInfo,
+  isAbortError,
+  isDocumentHidden,
+  rateLimitCooldowns,
+  subscribeVisibilityChange,
+} from "../utils/requestControl";
 import { useAuth } from "./AuthContext";
 
-export const INDEX_POLL_INTERVAL_MS = 5000;
-export const QUOTE_POLL_INTERVAL_MS = 5000;
+export const INDEX_POLL_INTERVAL_MS = 10000;
+export const QUOTE_POLL_INTERVAL_MS = 10000;
+export const QUOTE_SWITCH_DEBOUNCE_MS = 250;
+export const VISIBILITY_RESUME_QUOTE_STAGGER_MS = 250;
+
+const INDICES_COOLDOWN_KEY = "market:indices";
+const QUOTE_COOLDOWN_KEY = "market:quote";
 
 export interface SelectedInstrument {
   symbol: string;
@@ -50,6 +64,28 @@ export const DEFAULT_SELECTED_INSTRUMENT: SelectedInstrument = {
   exchange: "NSE",
   indexSymbol: "NIFTY50",
 };
+
+function isSameSelectedInstrument(
+  a: SelectedInstrument,
+  b: SelectedInstrument
+): boolean {
+  if (a.type !== b.type) {
+    return false;
+  }
+  if (a.type === "index") {
+    const aSym =
+      a.indexSymbol ||
+      (a.symbol === "NIFTY 50" || a.symbol === "NIFTY50" ? "NIFTY50" : "SENSEX");
+    const bSym =
+      b.indexSymbol ||
+      (b.symbol === "NIFTY 50" || b.symbol === "NIFTY50" ? "NIFTY50" : "SENSEX");
+    return aSym === bSym;
+  }
+  return (
+    Boolean(a.instrumentId && b.instrumentId && a.instrumentId === b.instrumentId) ||
+    (a.symbol === b.symbol && a.exchange === b.exchange)
+  );
+}
 
 export interface MarketContextType {
   selectedInstrument: SelectedInstrument;
@@ -114,7 +150,23 @@ export const MarketContext = createContext<MarketContextType>({
 export const MarketProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, token } = useAuth();
+
+  // Synchronous auth-session generation tracking to discard stale responses across sessions
+  const authSessionGenRef = useRef<number>(0);
+  const prevTokenRef = useRef<string | null>(token);
+  if (prevTokenRef.current !== token) {
+    prevTokenRef.current = token;
+    authSessionGenRef.current += 1;
+  }
+
+  const isMountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Active Instrument Selection
   const [selectedInstrument, setSelectedInstrument] = useState<SelectedInstrument>(
@@ -126,8 +178,12 @@ export const MarketProvider: React.FC<{ children: React.ReactNode }> = ({
   const [indicesLoading, setIndicesLoading] = useState<boolean>(false);
   const [indicesError, setIndicesError] = useState<string | null>(null);
 
-  // Concurrency Guard for Index Polling
+  // Concurrency, Abort, Timer & Backoff refs for Index Polling
   const isFetchingIndicesRef = useRef<boolean>(false);
+  const indicesAbortRef = useRef<AbortController | null>(null);
+  const indicesPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const indicesFailCountRef = useRef<number>(0);
+  const lastIndicesFetchAtRef = useRef<number>(0);
 
   // Index Constituents Cache & Expansion
   const [expandedIndices, setExpandedIndices] = useState<
@@ -151,74 +207,241 @@ export const MarketProvider: React.FC<{ children: React.ReactNode }> = ({
   const [selectedQuoteLoading, setSelectedQuoteLoading] = useState<boolean>(false);
   const [selectedQuoteError, setSelectedQuoteError] = useState<string | null>(null);
 
-  // Concurrency Guard for Quote Polling
+  // Concurrency, Abort, Debounce, Timer & Backoff refs for Quote Polling
   const isFetchingQuoteRef = useRef<boolean>(false);
+  const quoteAbortRef = useRef<AbortController | null>(null);
+  const quotePollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const quoteDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const quoteFailCountRef = useRef<number>(0);
+  const quoteRequestIdRef = useRef<number>(0);
+  const lastQuoteFetchAtRef = useRef<number>(0);
+  const lastQuoteSelectionAtRef = useRef<number>(0);
 
   // Buy/Sell Order Modal Windows
   const [isBuyWindowOpen, setIsBuyWindowOpen] = useState<boolean>(false);
   const [isSellWindowOpen, setIsSellWindowOpen] = useState<boolean>(false);
-  const [actionInstrument, setActionInstrument] = useState<SelectedInstrument | null>(null);
+  const [actionInstrument, setActionInstrument] = useState<SelectedInstrument | null>(
+    null
+  );
+
+  const clearIndicesTimer = useCallback(() => {
+    if (indicesPollTimerRef.current) {
+      clearTimeout(indicesPollTimerRef.current);
+      indicesPollTimerRef.current = null;
+    }
+  }, []);
+
+  const clearQuoteTimers = useCallback(() => {
+    if (quotePollTimerRef.current) {
+      clearTimeout(quotePollTimerRef.current);
+      quotePollTimerRef.current = null;
+    }
+    if (quoteDebounceTimerRef.current) {
+      clearTimeout(quoteDebounceTimerRef.current);
+      quoteDebounceTimerRef.current = null;
+    }
+  }, []);
+
+  // Reset session-scoped caches when authentication session transitions
+  useEffect(() => {
+    if (!isAuthenticated || !token) {
+      clearIndicesTimer();
+      clearQuoteTimers();
+      indicesAbortRef.current?.abort();
+      indicesAbortRef.current = null;
+      quoteAbortRef.current?.abort();
+      quoteAbortRef.current = null;
+      isFetchingIndicesRef.current = false;
+      isFetchingQuoteRef.current = false;
+      indicesFailCountRef.current = 0;
+      quoteFailCountRef.current = 0;
+      setIndices([]);
+      setIndicesError(null);
+      setIndicesLoading(false);
+      setSelectedQuote(null);
+      setSelectedQuoteError(null);
+      setSelectedQuoteLoading(false);
+      setIndexDetailsCache({});
+      setIndexDetailsError({});
+      setIndexDetailsLoading({});
+    }
+  }, [isAuthenticated, token, clearIndicesTimer, clearQuoteTimers]);
 
   // ==================== INSTRUMENT SELECTION ====================
 
   const selectInstrument = useCallback((instrument: SelectedInstrument) => {
-    setSelectedInstrument(instrument);
-    // Reset selected quote when instrument changes
-    setSelectedQuote(null);
-    setSelectedQuoteError(null);
+    setSelectedInstrument((prev) => {
+      if (isSameSelectedInstrument(prev, instrument)) {
+        return prev;
+      }
+      // Reset selected quote only when the selected instrument actually changes
+      setSelectedQuote(null);
+      setSelectedQuoteError(null);
+      return instrument;
+    });
   }, []);
 
-  // ==================== INDICES FETCHING & POLLING ====================
+  // ==================== INDICES FETCHING & SHARED POLLING ====================
 
-  const refreshIndices = useCallback(async () => {
-    if (!isAuthenticated) {
-      setIndices([]);
-      setIndicesError(null);
-      return;
+  const runIndicesFetch = useCallback(async (): Promise<number> => {
+    const sessionGen = authSessionGenRef.current;
+
+    if (!isAuthenticated || !token) {
+      if (isMountedRef.current) {
+        setIndices([]);
+        setIndicesError(null);
+        setIndicesLoading(false);
+      }
+      return INDEX_POLL_INTERVAL_MS;
+    }
+
+    // Respect active HTTP 429 cooldown
+    const remainingCooldown = rateLimitCooldowns.getRemainingMs(INDICES_COOLDOWN_KEY);
+    if (remainingCooldown > 0) {
+      return remainingCooldown;
     }
 
     if (isFetchingIndicesRef.current) {
-      return; // Prevent overlapping requests
+      return INDEX_POLL_INTERVAL_MS;
     }
 
     isFetchingIndicesRef.current = true;
-    // Only show full loading skeleton on initial fetch
+    const controller = new AbortController();
+    indicesAbortRef.current = controller;
+
     setIndices((prev) => {
-      if (prev.length === 0) setIndicesLoading(true);
+      if (prev.length === 0 && isMountedRef.current) {
+        setIndicesLoading(true);
+      }
       return prev;
     });
 
+    let nextDelayMs = INDEX_POLL_INTERVAL_MS;
+
     try {
-      const response = await MarketApi.getIndices();
+      const response = await MarketApi.getIndices({ signal: controller.signal });
+
+      if (
+        !isMountedRef.current ||
+        authSessionGenRef.current !== sessionGen
+      ) {
+        return INDEX_POLL_INTERVAL_MS;
+      }
+
       if (response.success && response.data?.items) {
         setIndices(response.data.items);
         setIndicesError(null);
+        indicesFailCountRef.current = 0;
+        lastIndicesFetchAtRef.current = Date.now();
+        rateLimitCooldowns.clear(INDICES_COOLDOWN_KEY);
       }
     } catch (err: unknown) {
-      // Preserve previous valid indices during transient errors
-      setIndicesError(
-        err instanceof Error ? err.message : "Failed to load market indices"
-      );
+      if (
+        isAbortError(err) ||
+        !isMountedRef.current ||
+        authSessionGenRef.current !== sessionGen
+      ) {
+        return INDEX_POLL_INTERVAL_MS;
+      }
+
+      const retryInfo = extractHttpRetryInfo(err, "Failed to load market indices");
+      setIndicesError(retryInfo.message);
+
+      if (retryInfo.isRateLimited || retryInfo.isServerError) {
+        indicesFailCountRef.current += 1;
+        const backoffMs = computeBackoffDelayMs(indicesFailCountRef.current, {
+          retryAfterMs: retryInfo.retryAfterMs,
+          baseDelayMs: INDEX_POLL_INTERVAL_MS,
+          maxDelayMs: 60000,
+        });
+        if (retryInfo.isRateLimited) {
+          rateLimitCooldowns.setCooldown(INDICES_COOLDOWN_KEY, backoffMs);
+        }
+        nextDelayMs = Math.max(INDEX_POLL_INTERVAL_MS, backoffMs);
+      }
     } finally {
-      setIndicesLoading(false);
+      if (indicesAbortRef.current === controller) {
+        indicesAbortRef.current = null;
+      }
       isFetchingIndicesRef.current = false;
+      if (isMountedRef.current && authSessionGenRef.current === sessionGen) {
+        setIndicesLoading(false);
+      }
     }
-  }, [isAuthenticated]);
 
-  // Initial fetch and 5-second recurring polling for indices
+    return nextDelayMs;
+  }, [isAuthenticated, token]);
+
+  const refreshIndices = useCallback(async () => {
+    await runIndicesFetch();
+  }, [runIndicesFetch]);
+
+  // Single shared chained setTimeout polling loop for indices with Page Visibility pausing
   useEffect(() => {
-    refreshIndices();
+    clearIndicesTimer();
+    if (!isAuthenticated || !token) {
+      return;
+    }
 
-    if (!isAuthenticated) return;
+    let cancelled = false;
 
-    const intervalId = setInterval(() => {
-      refreshIndices();
-    }, INDEX_POLL_INTERVAL_MS);
+    const scheduleNext = (delayMs: number) => {
+      clearIndicesTimer();
+      if (cancelled || isDocumentHidden()) {
+        return;
+      }
+      indicesPollTimerRef.current = setTimeout(async () => {
+        if (cancelled || isDocumentHidden()) {
+          return;
+        }
+        const nextDelay = await runIndicesFetch();
+        if (!cancelled && !isDocumentHidden()) {
+          scheduleNext(nextDelay);
+        }
+      }, delayMs);
+    };
+
+    const kickOff = async () => {
+      if (isDocumentHidden()) {
+        return;
+      }
+      const nextDelay = await runIndicesFetch();
+      if (!cancelled && !isDocumentHidden()) {
+        scheduleNext(nextDelay);
+      }
+    };
+
+    void kickOff();
+
+    const unsubscribeVisibility = subscribeVisibilityChange((isVisible) => {
+      if (!isVisible) {
+        clearIndicesTimer();
+        return;
+      }
+      if (cancelled) {
+        return;
+      }
+      const cooldownRemaining = rateLimitCooldowns.getRemainingMs(INDICES_COOLDOWN_KEY);
+      if (cooldownRemaining > 0) {
+        scheduleNext(cooldownRemaining);
+        return;
+      }
+      const elapsed = Date.now() - lastIndicesFetchAtRef.current;
+      if (elapsed >= INDEX_POLL_INTERVAL_MS) {
+        void kickOff();
+      } else {
+        scheduleNext(Math.max(1000, INDEX_POLL_INTERVAL_MS - elapsed));
+      }
+    });
 
     return () => {
-      clearInterval(intervalId);
+      cancelled = true;
+      clearIndicesTimer();
+      unsubscribeVisibility();
+      indicesAbortRef.current?.abort();
+      indicesAbortRef.current = null;
     };
-  }, [isAuthenticated, refreshIndices]);
+  }, [isAuthenticated, token, runIndicesFetch, clearIndicesTimer]);
 
   // ==================== CONSTITUENTS EXPANSION ====================
 
@@ -227,12 +450,10 @@ export const MarketProvider: React.FC<{ children: React.ReactNode }> = ({
       const isCurrentlyExpanded = Boolean(expandedIndices[symbol]);
 
       if (isCurrentlyExpanded) {
-        // Collapse
         setExpandedIndices((prev) => ({ ...prev, [symbol]: false }));
         return;
       }
 
-      // Expand
       setExpandedIndices((prev) => ({ ...prev, [symbol]: true }));
 
       // If already cached, do not re-fetch
@@ -240,12 +461,15 @@ export const MarketProvider: React.FC<{ children: React.ReactNode }> = ({
         return;
       }
 
-      // Fetch constituents
+      const sessionGen = authSessionGenRef.current;
       setIndexDetailsLoading((prev) => ({ ...prev, [symbol]: true }));
       setIndexDetailsError((prev) => ({ ...prev, [symbol]: null }));
 
       try {
         const response = await MarketApi.getIndex(symbol);
+        if (!isMountedRef.current || authSessionGenRef.current !== sessionGen) {
+          return;
+        }
         if (response.success && response.data && response.data.index) {
           setIndexDetailsCache((prev) => ({
             ...prev,
@@ -258,13 +482,22 @@ export const MarketProvider: React.FC<{ children: React.ReactNode }> = ({
           }));
         }
       } catch (err: unknown) {
+        if (
+          isAbortError(err) ||
+          !isMountedRef.current ||
+          authSessionGenRef.current !== sessionGen
+        ) {
+          return;
+        }
+        const retryInfo = extractHttpRetryInfo(err, "Failed to load constituents.");
         setIndexDetailsError((prev) => ({
           ...prev,
-          [symbol]:
-            err instanceof Error ? err.message : "Failed to load constituents.",
+          [symbol]: retryInfo.message,
         }));
       } finally {
-        setIndexDetailsLoading((prev) => ({ ...prev, [symbol]: false }));
+        if (isMountedRef.current && authSessionGenRef.current === sessionGen) {
+          setIndexDetailsLoading((prev) => ({ ...prev, [symbol]: false }));
+        }
       }
     },
     [expandedIndices, indexDetailsCache]
@@ -275,57 +508,220 @@ export const MarketProvider: React.FC<{ children: React.ReactNode }> = ({
   const selectedInstrumentId =
     selectedInstrument.type === "equity" ? selectedInstrument.instrumentId : undefined;
 
+  const runSelectedQuoteFetch = useCallback(
+    async (targetInstrumentId: string): Promise<number> => {
+      const sessionGen = authSessionGenRef.current;
+
+      if (!isAuthenticated || !token || !targetInstrumentId) {
+        if (isMountedRef.current) {
+          setSelectedQuote(null);
+          setSelectedQuoteError(null);
+          setSelectedQuoteLoading(false);
+        }
+        return QUOTE_POLL_INTERVAL_MS;
+      }
+
+      const remainingCooldown = rateLimitCooldowns.getRemainingMs(QUOTE_COOLDOWN_KEY);
+      if (remainingCooldown > 0) {
+        return remainingCooldown;
+      }
+
+      if (isFetchingQuoteRef.current) {
+        return QUOTE_POLL_INTERVAL_MS;
+      }
+
+      const requestId = ++quoteRequestIdRef.current;
+      isFetchingQuoteRef.current = true;
+      const controller = new AbortController();
+      quoteAbortRef.current = controller;
+
+      setSelectedQuote((prev) => {
+        if (!prev && isMountedRef.current) {
+          setSelectedQuoteLoading(true);
+        }
+        return prev;
+      });
+
+      let nextDelayMs = QUOTE_POLL_INTERVAL_MS;
+
+      try {
+        const response = await InstrumentsApi.getQuote(targetInstrumentId, {
+          signal: controller.signal,
+        });
+
+        if (
+          !isMountedRef.current ||
+          authSessionGenRef.current !== sessionGen ||
+          quoteRequestIdRef.current !== requestId
+        ) {
+          return QUOTE_POLL_INTERVAL_MS;
+        }
+
+        if (response.success && response.data && response.data.quote) {
+          setSelectedQuote(response.data.quote);
+          setSelectedQuoteError(null);
+          quoteFailCountRef.current = 0;
+          lastQuoteFetchAtRef.current = Date.now();
+          rateLimitCooldowns.clear(QUOTE_COOLDOWN_KEY);
+        }
+      } catch (err: unknown) {
+        if (
+          isAbortError(err) ||
+          !isMountedRef.current ||
+          authSessionGenRef.current !== sessionGen ||
+          quoteRequestIdRef.current !== requestId
+        ) {
+          return QUOTE_POLL_INTERVAL_MS;
+        }
+
+        const retryInfo = extractHttpRetryInfo(
+          err,
+          "Failed to load instrument quote"
+        );
+        setSelectedQuoteError(retryInfo.message);
+
+        if (retryInfo.isRateLimited || retryInfo.isServerError) {
+          quoteFailCountRef.current += 1;
+          const backoffMs = computeBackoffDelayMs(quoteFailCountRef.current, {
+            retryAfterMs: retryInfo.retryAfterMs,
+            baseDelayMs: QUOTE_POLL_INTERVAL_MS,
+            maxDelayMs: 60000,
+          });
+          if (retryInfo.isRateLimited) {
+            rateLimitCooldowns.setCooldown(QUOTE_COOLDOWN_KEY, backoffMs);
+          }
+          nextDelayMs = Math.max(QUOTE_POLL_INTERVAL_MS, backoffMs);
+        }
+      } finally {
+        if (quoteAbortRef.current === controller) {
+          quoteAbortRef.current = null;
+        }
+        if (quoteRequestIdRef.current === requestId) {
+          isFetchingQuoteRef.current = false;
+          if (isMountedRef.current && authSessionGenRef.current === sessionGen) {
+            setSelectedQuoteLoading(false);
+          }
+        }
+      }
+
+      return nextDelayMs;
+    },
+    [isAuthenticated, token]
+  );
+
   const refreshSelectedQuote = useCallback(async () => {
-    if (!isAuthenticated || !selectedInstrumentId) {
+    if (!selectedInstrumentId) {
       setSelectedQuote(null);
       setSelectedQuoteError(null);
       return;
     }
+    await runSelectedQuoteFetch(selectedInstrumentId);
+  }, [selectedInstrumentId, runSelectedQuoteFetch]);
 
-    if (isFetchingQuoteRef.current) {
-      return; // Prevent overlapping requests
+  // Controlled quote polling with leading-edge debounce, abort on switch, visibility pause & backoff
+  useEffect(() => {
+    clearQuoteTimers();
+    // Immediately abort any obsolete quote request from a previous instrument
+    if (quoteAbortRef.current) {
+      quoteAbortRef.current.abort();
+      quoteAbortRef.current = null;
+    }
+    quoteRequestIdRef.current += 1;
+    isFetchingQuoteRef.current = false;
+    quoteFailCountRef.current = 0;
+
+    if (!selectedInstrumentId || !isAuthenticated || !token) {
+      setSelectedQuote(null);
+      setSelectedQuoteError(null);
+      setSelectedQuoteLoading(false);
+      return;
     }
 
-    isFetchingQuoteRef.current = true;
-    setSelectedQuote((prev) => {
-      if (!prev) setSelectedQuoteLoading(true);
-      return prev;
+    let cancelled = false;
+    const targetId = selectedInstrumentId;
+
+    const scheduleNext = (delayMs: number) => {
+      if (quotePollTimerRef.current) {
+        clearTimeout(quotePollTimerRef.current);
+        quotePollTimerRef.current = null;
+      }
+      if (cancelled || isDocumentHidden()) {
+        return;
+      }
+      quotePollTimerRef.current = setTimeout(async () => {
+        if (cancelled || isDocumentHidden()) {
+          return;
+        }
+        const nextDelay = await runSelectedQuoteFetch(targetId);
+        if (!cancelled && !isDocumentHidden()) {
+          scheduleNext(nextDelay);
+        }
+      }, delayMs);
+    };
+
+    const startFetchCycle = async () => {
+      if (cancelled || isDocumentHidden()) {
+        return;
+      }
+      const nextDelay = await runSelectedQuoteFetch(targetId);
+      if (!cancelled && !isDocumentHidden()) {
+        scheduleNext(nextDelay);
+      }
+    };
+
+    // Leading-edge debounce: first selection fires immediately; rapid switches within 250ms coalesce
+    const now = Date.now();
+    const isRapidSwitch =
+      lastQuoteSelectionAtRef.current > 0 &&
+      now - lastQuoteSelectionAtRef.current < QUOTE_SWITCH_DEBOUNCE_MS;
+    lastQuoteSelectionAtRef.current = now;
+
+    if (isRapidSwitch) {
+      quoteDebounceTimerRef.current = setTimeout(() => {
+        quoteDebounceTimerRef.current = null;
+        void startFetchCycle();
+      }, QUOTE_SWITCH_DEBOUNCE_MS);
+    } else {
+      void startFetchCycle();
+    }
+
+    const unsubscribeVisibility = subscribeVisibilityChange((isVisible) => {
+      if (!isVisible) {
+        clearQuoteTimers();
+        return;
+      }
+      if (cancelled) {
+        return;
+      }
+      const cooldownRemaining = rateLimitCooldowns.getRemainingMs(QUOTE_COOLDOWN_KEY);
+      if (cooldownRemaining > 0) {
+        scheduleNext(cooldownRemaining + VISIBILITY_RESUME_QUOTE_STAGGER_MS);
+        return;
+      }
+      const elapsed = Date.now() - lastQuoteFetchAtRef.current;
+      if (elapsed >= QUOTE_POLL_INTERVAL_MS) {
+        // Stagger quote return refresh slightly after indices to avoid a simultaneous burst
+        scheduleNext(VISIBILITY_RESUME_QUOTE_STAGGER_MS);
+      } else {
+        scheduleNext(
+          Math.max(
+            VISIBILITY_RESUME_QUOTE_STAGGER_MS,
+            QUOTE_POLL_INTERVAL_MS - elapsed
+          )
+        );
+      }
     });
 
-    try {
-      const response = await InstrumentsApi.getQuote(selectedInstrumentId);
-      if (response.success && response.data && response.data.quote) {
-        setSelectedQuote(response.data.quote);
-        setSelectedQuoteError(null);
-      }
-    } catch (err: unknown) {
-      setSelectedQuoteError(
-        err instanceof Error ? err.message : "Failed to load instrument quote"
-      );
-    } finally {
-      setSelectedQuoteLoading(false);
-      isFetchingQuoteRef.current = false;
-    }
-  }, [isAuthenticated, selectedInstrumentId]);
-
-  // Initial fetch and 5-second polling for selected equity quote
-  useEffect(() => {
-    if (!selectedInstrumentId || !isAuthenticated) {
-      setSelectedQuote(null);
-      setSelectedQuoteError(null);
-      return;
-    }
-
-    refreshSelectedQuote();
-
-    const intervalId = setInterval(() => {
-      refreshSelectedQuote();
-    }, QUOTE_POLL_INTERVAL_MS);
-
     return () => {
-      clearInterval(intervalId);
+      cancelled = true;
+      clearQuoteTimers();
+      unsubscribeVisibility();
+      if (quoteAbortRef.current) {
+        quoteAbortRef.current.abort();
+        quoteAbortRef.current = null;
+      }
     };
-  }, [selectedInstrumentId, isAuthenticated, refreshSelectedQuote]);
+  }, [selectedInstrumentId, isAuthenticated, token, runSelectedQuoteFetch, clearQuoteTimers]);
 
   // ==================== ORDER ACTION WINDOWS ====================
 

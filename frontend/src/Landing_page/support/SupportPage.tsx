@@ -1,15 +1,23 @@
-import React from "react";
+/**
+ * NIVORA Support Page — Interactive Searchable Help Center & Guides
+ */
+
+import React, { useState } from "react";
 import Hero from "./Hero";
 import CreateTicket from "./CreateTicket";
 
 function SupportPage(): JSX.Element {
+  const [searchQuery, setSearchQuery] = useState<string>("");
+
   return (
     <>
-      <Hero />
-      <CreateTicket />
+      <Hero searchQuery={searchQuery} onSearchChange={setSearchQuery} />
+      <CreateTicket
+        searchQuery={searchQuery}
+        onResetSearch={() => setSearchQuery("")}
+      />
     </>
   );
 }
 
 export default SupportPage;
-

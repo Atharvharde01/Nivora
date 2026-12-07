@@ -399,6 +399,9 @@ export const OrderActionWindow: React.FC = () => {
           borderRadius: "8px",
           overflow: "hidden",
           borderTop: `4px solid ${themeColor}`,
+          m: { xs: 1.5, sm: 4 },
+          width: { xs: "calc(100% - 24px)", sm: "100%" },
+          maxHeight: { xs: "calc(100% - 24px)", sm: "calc(100% - 64px)" },
         },
       }}
     >

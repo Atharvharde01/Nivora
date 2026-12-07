@@ -1,66 +1,131 @@
-import React from "react";
-import { Link } from "react-router-dom";
+/**
+ * NIVORA Public Website — Primary Navigation Bar
+ * Consistent NIVORA brand lockup, clear section navigation, primary "Start Trading" CTA
+ * directing to unified `/signup`, and accessible responsive mobile drawer.
+ */
+
+import React, { useEffect, useState } from "react";
+import { Link, NavLink, useLocation } from "react-router-dom";
+import NivoraLogo from "../components/NivoraLogo";
+
+const NAV_ITEMS = [
+  { to: "/", label: "Home", end: true },
+  { to: "/about", label: "About", end: false },
+  { to: "/products", label: "Products", end: false },
+  { to: "/pricing", label: "Pricing", end: false },
+  { to: "/support", label: "Support", end: false },
+] as const;
 
 const Navbar: React.FC = () => {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [mobileMenuOpen]);
+
   return (
-    <nav
-      className="navbar navbar-expand-lg border-bottom"
-      style={{ backgroundColor: "#FFF" }}
-    >
-      <div className="container p-2">
-        <Link to="/" className="navbar-brand mr-5 pr-5">
-          <img
-            src="/media/images/logo.svg"
-            style={{ width: "24%", marginLeft: "2rem" }}
-            alt="Logo"
-          />
+    <header className="nivora-navbar" role="banner">
+      <div className="nivora-container nivora-navbar-inner">
+        <Link to="/" className="nivora-nav-brand" aria-label="NIVORA Home">
+          <NivoraLogo size="md" />
         </Link>
+
+        {/* Desktop Navigation */}
+        <nav className="nivora-nav-desktop" aria-label="Primary Navigation">
+          <ul className="nivora-nav-list">
+            {NAV_ITEMS.map((item) => (
+              <li key={item.to}>
+                <NavLink
+                  to={item.to}
+                  end={item.end}
+                  className={({ isActive }) =>
+                    isActive ? "nivora-nav-link active" : "nivora-nav-link"
+                  }
+                >
+                  {item.label}
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+
+          <div className="nivora-nav-actions">
+            <Link
+              to="/signup"
+              className="nivora-btn nivora-btn-primary nivora-nav-cta"
+            >
+              Start Trading
+            </Link>
+          </div>
+        </nav>
+
+        {/* Mobile Menu Toggle */}
         <button
-          className="navbar-toggler"
           type="button"
-          data-bs-toggle="collapse"
-          data-bs-target="#navbarSupportedContent"
-          aria-controls="navbarSupportedContent"
-          aria-expanded="false"
-          aria-label="Toggle navigation"
+          className="nivora-mobile-toggle"
+          aria-label="Toggle navigation menu"
+          aria-expanded={mobileMenuOpen}
+          aria-controls="nivora-mobile-nav-drawer"
+          onClick={() => setMobileMenuOpen((prev) => !prev)}
         >
-          <span className="navbar-toggler-icon"></span>
+          <i
+            className={mobileMenuOpen ? "bi bi-x-lg" : "bi bi-list"}
+            aria-hidden="true"
+          />
         </button>
-        <div className="collapse navbar-collapse" id="navbarSupportedContent">
-          <form className="d-flex" role="search">
-            <ul className="navbar-nav mb-lg-0">
-              <li className="nav-item">
-                <Link to="/signup" className="nav-link active" aria-current="page">
-                  Signup
-                </Link>
-              </li>
-              <li className="nav-item">
-                <Link to="/about" className="nav-link active">
-                  About
-                </Link>
-              </li>
-              <li className="nav-item">
-                <Link to="/product" className="nav-link active">
-                  Product
-                </Link>
-              </li>
-              <li className="nav-item">
-                <Link to="/pricing" className="nav-link active">
-                  Pricing
-                </Link>
-              </li>
-              <li className="nav-item">
-                <Link to="/support" className="nav-link active">
-                  Support
-                </Link>
-              </li>
-            </ul>
-          </form>
-        </div>
       </div>
-    </nav>
+
+      {/* Mobile Navigation Drawer */}
+      <div
+        id="nivora-mobile-nav-drawer"
+        className={`nivora-mobile-drawer ${mobileMenuOpen ? "open" : ""}`}
+        data-testid="mobile-nav-drawer"
+      >
+        <nav aria-label="Mobile Navigation">
+          <ul className="nivora-mobile-nav-list">
+            {NAV_ITEMS.map((item) => (
+              <li key={item.to}>
+                <NavLink
+                  to={item.to}
+                  end={item.end}
+                  className={({ isActive }) =>
+                    isActive ? "nivora-nav-link active" : "nivora-nav-link"
+                  }
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  {item.label}
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+
+          <Link
+            to="/signup"
+            className="nivora-btn nivora-btn-primary"
+            style={{ width: "100%" }}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            Start Trading
+          </Link>
+        </nav>
+      </div>
+    </header>
   );
 };
 
 export default Navbar;
-

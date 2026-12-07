@@ -19,6 +19,11 @@ import { MarketDataController } from "../modules/market-indices/market-data.cont
 import { createMarketDataRouter } from "../modules/market-indices/market-data.routes";
 import { UserController } from "../modules/users/user.controller";
 import { createUserRouter } from "../modules/users/user.routes";
+import {
+  apiV1AuthFailureRateLimiter,
+  apiV1IpBurstCeilingRateLimiter,
+  marketDataReadRateLimiter,
+} from "../shared/security";
 
 export interface AppRouterDependencies {
   authDependencies: AuthRouterDependencies;
@@ -67,14 +72,20 @@ export function createAppRouter(dependencies: AppRouterDependencies): Router {
     dependencies.accountController ?? new AccountController();
   const userController = dependencies.userController ?? new UserController();
 
+  // Pre-auth IP safety guards on /api/v1/* (blocks unauthenticated 401/403 floods & extreme IP bursts)
+  apiV1Router.use(apiV1IpBurstCeilingRateLimiter);
+  apiV1Router.use(apiV1AuthFailureRateLimiter);
+
   apiV1Router.use(
     "/instruments",
     authMiddleware,
+    marketDataReadRateLimiter,
     createInstrumentRouter(instrumentController)
   );
   apiV1Router.use(
     "/market",
     authMiddleware,
+    marketDataReadRateLimiter,
     createMarketDataRouter(marketDataController)
   );
   apiV1Router.use(

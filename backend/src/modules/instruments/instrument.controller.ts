@@ -4,6 +4,9 @@ import { InstrumentModel } from "./instrument.model";
 import { InstrumentQuoteService } from "./instrument-quote.service";
 import { InstrumentQuoteError } from "./instrument-quote.types";
 import { IInstrument, INSTRUMENT_EXCHANGES, InstrumentExchange } from "./instrument.types";
+import { ShortLivedTtlCache } from "../../shared/cache/ttl-cache";
+
+export const DEFAULT_INSTRUMENT_QUOTE_CACHE_TTL_MS = 2000;
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -11,14 +14,29 @@ function escapeRegex(text: string): string {
 
 export interface InstrumentControllerDependencies {
   quoteService?: InstrumentQuoteService;
+  /** Override short-lived shared read-only quote cache TTL (0 disables caching). */
+  quoteCacheTtlMs?: number;
 }
 
 export class InstrumentController {
   private readonly quoteService: InstrumentQuoteService;
+  private readonly quoteCache: ShortLivedTtlCache<unknown>;
 
   constructor(dependencies: InstrumentControllerDependencies = {}) {
     this.quoteService =
       dependencies.quoteService ?? new InstrumentQuoteService();
+    const isTestEnv = process.env.NODE_ENV === "test";
+    const quoteTtl =
+      dependencies.quoteCacheTtlMs ??
+      (isTestEnv ? 0 : DEFAULT_INSTRUMENT_QUOTE_CACHE_TTL_MS);
+    this.quoteCache = new ShortLivedTtlCache({
+      defaultTtlMs: quoteTtl,
+      maxEntries: 200,
+    });
+  }
+
+  public clearCache(): void {
+    this.quoteCache.clear();
   }
 
   /**
@@ -181,11 +199,24 @@ export class InstrumentController {
         return;
       }
 
+      const normalizedId = instrumentId.trim();
+      const cachedQuote = this.quoteCache.get(normalizedId);
+      if (cachedQuote !== undefined) {
+        res.setHeader("Cache-Control", "private, max-age=2");
+        res.status(200).json({
+          success: true,
+          data: { quote: cachedQuote },
+        });
+        return;
+      }
+
       const quote = await this.quoteService.getQuoteByInstrumentId(
-        new Types.ObjectId(instrumentId.trim()),
+        new Types.ObjectId(normalizedId),
         { requireFresh: false, requireTradable: false }
       );
+      this.quoteCache.set(normalizedId, quote);
 
+      res.setHeader("Cache-Control", "private, max-age=2");
       res.status(200).json({
         success: true,
         data: { quote },

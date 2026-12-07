@@ -4,9 +4,13 @@
    ========================================================================== */
 
 :root {
+  /* Shared NIVORA Brand & Semantic Tokens */
   --color-primary: #2563eb;
   --color-primary-hover: #1d4ed8;
   --color-primary-light: #eff6ff;
+  --color-primary-border: #bfdbfe;
+  --color-secondary: #0f172a;
+  --color-accent: #0ea5e9;
   --color-success: #10b981;
   --color-success-light: #ecfdf5;
   --color-danger: #ef4444;
@@ -20,15 +24,25 @@
   --color-bg-workspace: #f8fafc;
   --color-bg-card: #ffffff;
   --color-border: #e2e8f0;
+  --color-border-strong: #cbd5e1;
   --color-border-subtle: #f1f5f9;
 
   --color-text-main: #0f172a;
+  --color-text-secondary: #475569;
   --color-text-muted: #64748b;
   --color-text-subtle: #94a3b8;
 
+  /* Shared Radii & Shadows */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 4px 12px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 12px 28px rgba(15, 23, 42, 0.14);
+
   --sidebar-width: 360px;
   --topbar-height: 56px;
-  --font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
 *, *::before, *::after {
@@ -1008,11 +1022,39 @@ body {
   text-align: right;
 }
 
-/* Hover Quick Actions */
+/* Always-in-layout row actions menu trigger (desktop & mobile) */
+.btn-row-menu {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin-left: 2px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-subtle);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.btn-row-menu:hover,
+.btn-row-menu:focus-visible {
+  background: #f1f5f9;
+  border-color: var(--color-border);
+  color: var(--color-text-main);
+}
+
+/* Hover Quick Actions (kept in layout via opacity/visibility instead of display:none) */
 .row-hover-actions {
-  display: none;
+  display: flex;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
   position: absolute;
-  right: 10px;
+  right: 36px;
   top: 50%;
   transform: translateY(-50%);
   background: #ffffff;
@@ -1022,10 +1064,14 @@ body {
   gap: 4px;
   align-items: center;
   z-index: 10;
+  transition: opacity 0.12s ease;
 }
 
-.watchlist-item-row:hover .row-hover-actions {
-  display: flex;
+.watchlist-item-row:hover .row-hover-actions,
+.watchlist-item-row:focus-within .row-hover-actions {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 
 .reorder-action-group {
@@ -1649,12 +1695,15 @@ body {
   background: #ffffff;
   border: 1px solid var(--color-border);
   border-radius: 8px;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
   box-shadow: 0 1px 3px rgba(0,0,0,0.02);
 }
 
 .nivora-table {
   width: 100%;
+  min-width: 620px;
   border-collapse: collapse;
   text-align: left;
 }
@@ -2606,7 +2655,7 @@ body {
   padding: 0 18px;
   border-radius: 6px;
   border: none;
-  background: #387ed1;
+  background: var(--color-primary);
   color: #ffffff;
   font-size: 0.85rem;
   font-weight: 600;
@@ -2614,7 +2663,7 @@ body {
 }
 
 .profile-btn-primary:hover:not(:disabled) {
-  background: #2c6cb8;
+  background: var(--color-primary-hover);
 }
 
 .profile-btn-primary:disabled,
@@ -2663,4 +2712,361 @@ body {
 
 .profile-toast-close:hover {
   background: #ecfdf5;
+}
+
+/* ==========================================================================
+   RESPONSIVE DASHBOARD SHELL, DRAWERS & BREAKPOINTS (1920px -> 360px)
+   Preserves compact trading-terminal density on desktop while keeping all
+   navigation, Marketwatch, charts, dialogs, and tables accessible on mobile.
+   ========================================================================== */
+
+.user-menu-link {
+  text-decoration: none;
+}
+
+.content {
+  min-width: 0;
+}
+
+.dashboard-sidebar-slot {
+  width: var(--sidebar-width);
+  height: 100%;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dashboard-sidebar-slot .watchlist-container {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+}
+
+.dashboard-sidebar-backdrop,
+.mobile-sidebar-header,
+.mobile-watchlist-toggle,
+.mobile-nav-toggle {
+  display: none;
+}
+
+/* Laptop compact spacing (1280px - 1366px) */
+@media (max-width: 1366px) {
+  :root {
+    --sidebar-width: 320px;
+  }
+
+  .topbar-container {
+    padding: 0 12px;
+  }
+
+  .topbar-left {
+    gap: 12px;
+  }
+
+  .menu-container {
+    gap: 12px;
+  }
+
+  .nav-link {
+    padding: 6px 9px;
+    font-size: 0.82rem;
+  }
+
+  .content {
+    padding: 20px 24px;
+  }
+}
+
+/* Compact Laptop & Tablet Landscape (<= 1180px): collapsible navigation dropdown */
+@media (max-width: 1180px) {
+  .topbar-container {
+    position: relative;
+  }
+
+  .nav-divider {
+    display: none;
+  }
+
+  .mobile-nav-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: #ffffff;
+    color: var(--color-text-main);
+    cursor: pointer;
+  }
+
+  .mobile-nav-toggle:hover {
+    background: #f8fafc;
+    border-color: var(--color-border-strong);
+  }
+
+  .nav-links {
+    display: none;
+    position: absolute;
+    top: var(--topbar-height);
+    right: 12px;
+    width: 220px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    background: #ffffff;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    padding: 8px;
+    box-shadow: var(--shadow-md);
+    z-index: 1250;
+  }
+
+  .nav-links.mobile-open {
+    display: flex;
+  }
+
+  .nav-links li {
+    width: 100%;
+  }
+
+  .nav-link {
+    display: block;
+    width: 100%;
+    padding: 9px 12px;
+    font-size: 0.88rem;
+  }
+}
+
+/* Tablet Portrait & Below (<= 1024px): slide-over Marketwatch drawer */
+@media (max-width: 1024px) {
+  .mobile-watchlist-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border);
+    background: #ffffff;
+    color: var(--color-text-main);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .mobile-watchlist-toggle.active,
+  .mobile-watchlist-toggle:hover {
+    background: var(--color-primary-light);
+    border-color: var(--color-primary-border);
+    color: var(--color-primary);
+  }
+
+  .dashboard-container {
+    position: relative;
+  }
+
+  .dashboard-sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: var(--topbar-height) 0 0 0;
+    background: rgba(15, 23, 42, 0.35);
+    z-index: 900;
+  }
+
+  .dashboard-sidebar-slot {
+    position: fixed;
+    top: var(--topbar-height);
+    left: 0;
+    bottom: 0;
+    width: min(360px, 88vw);
+    height: calc(100vh - var(--topbar-height));
+    background: #ffffff;
+    z-index: 950;
+    transform: translateX(-100%);
+    transition: transform 0.22s ease;
+    box-shadow: var(--shadow-md);
+  }
+
+  .dashboard-sidebar-slot.open {
+    transform: translateX(0);
+  }
+
+  .mobile-sidebar-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--color-border);
+    background: #f8fafc;
+    flex-shrink: 0;
+  }
+
+  .mobile-sidebar-title {
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--color-text-main);
+  }
+
+  .mobile-sidebar-close {
+    background: transparent;
+    border: none;
+    color: var(--color-text-muted);
+    cursor: pointer;
+    padding: 4px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .mobile-sidebar-close:hover {
+    background: #e2e8f0;
+    color: var(--color-text-main);
+  }
+
+  .content {
+    width: 100%;
+    padding: 18px 20px;
+  }
+
+  .summary-cards-grid,
+  .funds-layout-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .portfolio-summary-bar {
+    flex-wrap: wrap;
+    gap: 16px 24px;
+    padding: 14px 18px;
+  }
+
+  .chart-canvas-viewport {
+    height: 340px;
+  }
+
+  /* On touch/tablet drawer layouts, prefer the anchored row actions menu over hover overlays */
+  .row-hover-actions {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .watchlist-item-row:hover .row-hover-actions,
+  .watchlist-item-row:focus-within .row-hover-actions {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+/* Mobile Viewports (<= 768px: 430px, 390px, 360px) */
+@media (max-width: 768px) {
+  .topbar-container {
+    padding: 0 10px;
+    gap: 8px;
+  }
+
+  .topbar-left {
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .topbar-logo {
+    height: 24px;
+  }
+
+  /* Compact indices on narrow screens so topbar never overflows horizontally */
+  .indices-container {
+    display: none;
+  }
+
+  .mobile-toggle-label {
+    display: none;
+  }
+
+  .user-menu-trigger .username {
+    display: none;
+  }
+
+  .user-menu-trigger {
+    padding: 4px;
+    gap: 4px;
+  }
+
+  .content {
+    padding: 14px 12px 24px;
+  }
+
+  .dashboard-welcome-bar {
+    padding: 14px 14px;
+    gap: 10px;
+  }
+
+  .welcome-heading {
+    font-size: 1.05rem;
+  }
+
+  .workspace-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 14px 16px;
+  }
+
+  .workspace-actions-group {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .quote-display {
+    align-items: flex-start;
+  }
+
+  .summary-metric-card {
+    padding: 16px;
+  }
+
+  .summary-metric-card .card-body {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+  }
+
+  .metric-divider-v {
+    display: none;
+  }
+
+  .funds-header-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .funds-panel {
+    padding: 16px;
+  }
+
+  .markets-grid,
+  .apps-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .chart-canvas-viewport {
+    height: 280px;
+  }
+
+  .profile-modal-card {
+    padding: 18px;
+  }
+
+  .profile-toast {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    max-width: none;
+  }
 }

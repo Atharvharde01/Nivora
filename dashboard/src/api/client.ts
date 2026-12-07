@@ -6,6 +6,11 @@
 
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from "axios";
 import {
+  buildDedupKey,
+  inFlightGetDeduplicator,
+  resetInFlightGetCacheForTesting,
+} from "../utils/requestControl";
+import {
   ApiResponse,
   AuthLogoutResponse,
   AuthMeResponse,
@@ -195,10 +200,17 @@ apiClient.interceptors.response.use(
 let inflightRefreshPromise: Promise<AuthRefreshResponse> | null = null;
 
 /**
- * Resets module-level refresh deduplication state (used in isolated unit tests).
+ * Resets module-level refresh and GET deduplication state (used in isolated unit tests).
  */
 export function resetRefreshDeduplicationForTesting(): void {
   inflightRefreshPromise = null;
+  resetInFlightGetCacheForTesting();
+}
+
+export { resetInFlightGetCacheForTesting };
+
+function getCurrentTokenScope(): string | null {
+  return tokenGetter ? tokenGetter() : null;
 }
 
 export const AuthApi = {
@@ -289,19 +301,40 @@ export type { AuthUserDto };
 
 export const MarketApi = {
   /** Fetch all synthetic indices (NIFTY 50, SENSEX) */
-  async getIndices(): Promise<ApiResponse<MarketIndicesListResult>> {
-    const res = await apiClient.get<ApiResponse<MarketIndicesListResult>>(
-      "/api/v1/market/indices"
+  async getIndices(config?: {
+    signal?: AbortSignal;
+  }): Promise<ApiResponse<MarketIndicesListResult>> {
+    const url = "/api/v1/market/indices";
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<MarketIndicesListResult>>(url, { signal })
+          : await apiClient.get<ApiResponse<MarketIndicesListResult>>(url);
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 
   /** Fetch a single market index by symbol with full constituent breakdown */
-  async getIndex(symbol: string): Promise<ApiResponse<{ index: MarketIndexDetail }>> {
-    const res = await apiClient.get<ApiResponse<{ index: MarketIndexDetail }>>(
-      `/api/v1/market/indices/${encodeURIComponent(symbol)}`
+  async getIndex(
+    symbol: string,
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<{ index: MarketIndexDetail }>> {
+    const url = `/api/v1/market/indices/${encodeURIComponent(symbol)}`;
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<{ index: MarketIndexDetail }>>(url, { signal })
+          : await apiClient.get<ApiResponse<{ index: MarketIndexDetail }>>(url);
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 
   /** Fetch candles for a market index */
@@ -309,12 +342,24 @@ export const MarketApi = {
     symbol: string,
     query?: MarketCandlesQuery
   ): Promise<ApiResponse<MarketIndexCandlesResult>> {
-    const { signal, ...params } = query || {};
-    const res = await apiClient.get<ApiResponse<MarketIndexCandlesResult>>(
-      `/api/v1/market/indices/${encodeURIComponent(symbol)}/candles`,
-      { params, signal }
+    const { signal: callerSignal, ...params } = query || {};
+    const url = `/api/v1/market/indices/${encodeURIComponent(symbol)}/candles`;
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown>
     );
-    return res.data;
+    return inFlightGetDeduplicator.run(
+      key,
+      async (sharedSignal) => {
+        const res = await apiClient.get<ApiResponse<MarketIndexCandlesResult>>(url, {
+          params,
+          signal: callerSignal ? sharedSignal : undefined,
+        });
+        return res.data;
+      },
+      callerSignal
+    );
   },
 
   /** Fetch candles for an equity instrument */
@@ -322,12 +367,24 @@ export const MarketApi = {
     instrumentId: string,
     query?: MarketCandlesQuery
   ): Promise<ApiResponse<InstrumentCandlesResult>> {
-    const { signal, ...params } = query || {};
-    const res = await apiClient.get<ApiResponse<InstrumentCandlesResult>>(
-      `/api/v1/market/instruments/${encodeURIComponent(instrumentId)}/candles`,
-      { params, signal }
+    const { signal: callerSignal, ...params } = query || {};
+    const url = `/api/v1/market/instruments/${encodeURIComponent(instrumentId)}/candles`;
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown>
     );
-    return res.data;
+    return inFlightGetDeduplicator.run(
+      key,
+      async (sharedSignal) => {
+        const res = await apiClient.get<ApiResponse<InstrumentCandlesResult>>(url, {
+          params,
+          signal: callerSignal ? sharedSignal : undefined,
+        });
+        return res.data;
+      },
+      callerSignal
+    );
   },
 };
 
@@ -345,27 +402,63 @@ export const InstrumentsApi = {
   },
 
   /** Get instrument details by ID */
-  async getById(instrumentId: string): Promise<ApiResponse<{ instrument: InstrumentSummary }>> {
-    const res = await apiClient.get<ApiResponse<{ instrument: InstrumentSummary }>>(
-      `/api/v1/instruments/${encodeURIComponent(instrumentId)}`
+  async getById(
+    instrumentId: string,
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<{ instrument: InstrumentSummary }>> {
+    const url = `/api/v1/instruments/${encodeURIComponent(instrumentId)}`;
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<{ instrument: InstrumentSummary }>>(url, {
+              signal,
+            })
+          : await apiClient.get<ApiResponse<{ instrument: InstrumentSummary }>>(url);
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 
   /** Get real-time quote for an instrument */
-  async getQuote(instrumentId: string): Promise<ApiResponse<{ quote: InstrumentQuote }>> {
-    const res = await apiClient.get<ApiResponse<{ quote: InstrumentQuote }>>(
-      `/api/v1/instruments/${encodeURIComponent(instrumentId)}/quote`
+  async getQuote(
+    instrumentId: string,
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<{ quote: InstrumentQuote }>> {
+    const url = `/api/v1/instruments/${encodeURIComponent(instrumentId)}/quote`;
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<{ quote: InstrumentQuote }>>(url, { signal })
+          : await apiClient.get<ApiResponse<{ quote: InstrumentQuote }>>(url);
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 };
 
 export const WatchlistApi = {
   /** Fetch active user's watchlist */
-  async getWatchlist(): Promise<ApiResponse<WatchlistResult>> {
-    const res = await apiClient.get<ApiResponse<WatchlistResult>>("/api/v1/watchlist");
-    return res.data;
+  async getWatchlist(config?: {
+    signal?: AbortSignal;
+  }): Promise<ApiResponse<WatchlistResult>> {
+    const url = "/api/v1/watchlist";
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<WatchlistResult>>(url, { signal })
+          : await apiClient.get<ApiResponse<WatchlistResult>>(url);
+        return res.data;
+      },
+      config?.signal
+    );
   },
 
   /** Add an instrument to user's watchlist */
@@ -399,18 +492,33 @@ export const WatchlistApi = {
 
 export const OrdersApi = {
   /** List user orders */
-  async getOrders(params?: {
-    practiceAccountId?: string;
-    instrumentId?: string;
-    side?: OrderSide;
-    status?: OrderStatus;
-    page?: number;
-    limit?: number;
-  }): Promise<ApiResponse<OrdersListResult>> {
-    const res = await apiClient.get<ApiResponse<OrdersListResult>>("/api/v1/orders", {
-      params,
-    });
-    return res.data;
+  async getOrders(
+    params?: {
+      practiceAccountId?: string;
+      instrumentId?: string;
+      side?: OrderSide;
+      status?: OrderStatus;
+      page?: number;
+      limit?: number;
+    },
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<OrdersListResult>> {
+    const url = "/api/v1/orders";
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown> | undefined
+    );
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<OrdersListResult>>(url, { params, signal })
+          : await apiClient.get<ApiResponse<OrdersListResult>>(url, { params });
+        return res.data;
+      },
+      config?.signal
+    );
   },
 
   /** Place a simulated market order with Idempotency-Key header */
@@ -433,53 +541,111 @@ export const OrdersApi = {
 
 export const TradesApi = {
   /** List user trade executions */
-  async getTrades(params?: {
-    practiceAccountId?: string;
-    instrumentId?: string;
-    side?: OrderSide;
-    from?: string;
-    to?: string;
-    page?: number;
-    limit?: number;
-  }): Promise<ApiResponse<TradesListResult>> {
-    const res = await apiClient.get<ApiResponse<TradesListResult>>("/api/v1/trades", {
-      params,
-    });
-    return res.data;
+  async getTrades(
+    params?: {
+      practiceAccountId?: string;
+      instrumentId?: string;
+      side?: OrderSide;
+      from?: string;
+      to?: string;
+      page?: number;
+      limit?: number;
+    },
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<TradesListResult>> {
+    const url = "/api/v1/trades";
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown> | undefined
+    );
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<TradesListResult>>(url, { params, signal })
+          : await apiClient.get<ApiResponse<TradesListResult>>(url, { params });
+        return res.data;
+      },
+      config?.signal
+    );
   },
 };
 
 export const PortfolioApi = {
   /** Get full portfolio (summary and active positions) */
-  async getPortfolio(params?: {
-    practiceAccountId?: string;
-  }): Promise<ApiResponse<PortfolioResponseData>> {
-    const res = await apiClient.get<ApiResponse<PortfolioResponseData>>(
-      "/api/v1/portfolio",
-      { params }
+  async getPortfolio(
+    params?: {
+      practiceAccountId?: string;
+    },
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<PortfolioResponseData>> {
+    const url = "/api/v1/portfolio";
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown> | undefined
     );
-    return res.data;
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<PortfolioResponseData>>(url, { params, signal })
+          : await apiClient.get<ApiResponse<PortfolioResponseData>>(url, { params });
+        return res.data;
+      },
+      config?.signal
+    );
   },
 
   /** Get specific position by instrument ID */
   async getPositionByInstrumentId(
     instrumentId: string,
-    params?: { practiceAccountId?: string }
+    params?: { practiceAccountId?: string },
+    config?: { signal?: AbortSignal }
   ): Promise<ApiResponse<{ position: PortfolioPositionDto }>> {
-    const res = await apiClient.get<ApiResponse<{ position: PortfolioPositionDto }>>(
-      `/api/v1/portfolio/positions/${encodeURIComponent(instrumentId)}`,
-      { params }
+    const url = `/api/v1/portfolio/positions/${encodeURIComponent(instrumentId)}`;
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown> | undefined
     );
-    return res.data;
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<{ position: PortfolioPositionDto }>>(url, {
+              params,
+              signal,
+            })
+          : await apiClient.get<ApiResponse<{ position: PortfolioPositionDto }>>(url, {
+              params,
+            });
+        return res.data;
+      },
+      config?.signal
+    );
   },
 };
 
 export const AccountsApi = {
   /** Get current active practice account details */
-  async getActiveAccount(): Promise<ApiResponse<{ account: PracticeAccountSummaryDto }>> {
-    const res = await apiClient.get<ApiResponse<{ account: PracticeAccountSummaryDto }>>(
-      "/api/v1/accounts/active"
+  async getActiveAccount(config?: {
+    signal?: AbortSignal;
+  }): Promise<ApiResponse<{ account: PracticeAccountSummaryDto }>> {
+    const url = "/api/v1/accounts/active";
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<{ account: PracticeAccountSummaryDto }>>(url, {
+              signal,
+            })
+          : await apiClient.get<ApiResponse<{ account: PracticeAccountSummaryDto }>>(url);
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 };

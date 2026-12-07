@@ -1,10 +1,19 @@
 import React from "react";
-import { render, screen, act } from "@testing-library/react";
+import { render, screen, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AuthProvider, useAuth } from "../AuthContext";
-import { MarketProvider, useMarket } from "../MarketContext";
+import {
+  INDEX_POLL_INTERVAL_MS,
+  MarketProvider,
+  QUOTE_POLL_INTERVAL_MS,
+  useMarket,
+} from "../MarketContext";
 import { InstrumentsApi, MarketApi } from "../../api/client";
 import { MarketIndexDetail, MarketIndexSummary, InstrumentQuote } from "../../api/types";
+import {
+  resetInFlightGetCacheForTesting,
+  resetRateLimitCooldownsForTesting,
+} from "../../utils/requestControl";
 
 // Mock fixtures
 const mockNiftySummary: MarketIndexSummary = {
@@ -152,6 +161,16 @@ const MarketConsumer: React.FC = () => {
 describe("MarketContext — Market Data & Constituent Management", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    resetInFlightGetCacheForTesting();
+    resetRateLimitCooldownsForTesting();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => false,
+    });
     jest.spyOn(MarketApi, "getIndices").mockResolvedValue({
       success: true,
       data: { items: [mockNiftySummary, mockSensexSummary] },
@@ -266,7 +285,10 @@ describe("MarketContext — Market Data & Constituent Management", () => {
       userEvent.click(screen.getByText("Select Reliance"));
     });
 
-    expect(InstrumentsApi.getQuote).toHaveBeenCalledWith("664000000000000000000010");
+    expect(InstrumentsApi.getQuote).toHaveBeenCalledWith(
+      "664000000000000000000010",
+      expect.objectContaining({ signal: expect.any(Object) })
+    );
     expect(screen.getByTestId("selected-symbol")).toHaveTextContent("RELIANCE");
     expect(screen.getByTestId("quote-ltp")).toHaveTextContent("255000");
   });
@@ -291,5 +313,254 @@ describe("MarketContext — Market Data & Constituent Management", () => {
     // Trigger refresh
     // The previous indices count should remain preserved
     expect(screen.getByTestId("indices-count")).toHaveTextContent("2");
+  });
+
+  test("uses one shared polling source for multiple consumers and cleans up timers on unmount", async () => {
+    jest.useFakeTimers();
+    try {
+      const SecondaryConsumer: React.FC = () => {
+        const { indices } = useMarket();
+        return <span data-testid="secondary-indices-count">{indices.length}</span>;
+      };
+
+      const { unmount } = render(
+        <AuthProvider autoBootstrap={false}>
+          <MarketProvider>
+            <MarketConsumer />
+            <SecondaryConsumer />
+          </MarketProvider>
+        </AuthProvider>
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByText("Authenticate"));
+        await Promise.resolve();
+      });
+
+      expect(MarketApi.getIndices).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("secondary-indices-count")).toHaveTextContent("2");
+
+      await act(async () => {
+        jest.advanceTimersByTime(INDEX_POLL_INTERVAL_MS);
+        await Promise.resolve();
+      });
+      expect(MarketApi.getIndices).toHaveBeenCalledTimes(2);
+
+      unmount();
+
+      await act(async () => {
+        jest.advanceTimersByTime(INDEX_POLL_INTERVAL_MS * 3);
+        await Promise.resolve();
+      });
+      // Timers cleaned up completely on unmount
+      expect(MarketApi.getIndices).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("prevents concurrent overlapping quote requests for the same symbol", async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveQuote!: (value: any) => void;
+      (InstrumentsApi.getQuote as jest.Mock).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveQuote = resolve;
+          })
+      );
+
+      render(
+        <AuthProvider autoBootstrap={false}>
+          <MarketProvider>
+            <MarketConsumer />
+          </MarketProvider>
+        </AuthProvider>
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByText("Authenticate"));
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        fireEvent.click(screen.getByText("Select Reliance"));
+        await Promise.resolve();
+      });
+
+      expect(InstrumentsApi.getQuote).toHaveBeenCalledTimes(1);
+
+      // Advancing time while first request is still pending MUST NOT fire overlapping quote requests
+      await act(async () => {
+        jest.advanceTimersByTime(QUOTE_POLL_INTERVAL_MS * 3);
+        await Promise.resolve();
+      });
+      expect(InstrumentsApi.getQuote).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveQuote({ success: true, data: { quote: mockQuote } });
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId("quote-ltp")).toHaveTextContent("255000");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("pauses polling in hidden tabs and performs controlled refresh when visible again", async () => {
+    jest.useFakeTimers();
+    try {
+      render(
+        <AuthProvider autoBootstrap={false}>
+          <MarketProvider>
+            <MarketConsumer />
+          </MarketProvider>
+        </AuthProvider>
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByText("Authenticate"));
+        await Promise.resolve();
+      });
+      expect(MarketApi.getIndices).toHaveBeenCalledTimes(1);
+
+      // Hide tab
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "hidden",
+      });
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        get: () => true,
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        jest.advanceTimersByTime(INDEX_POLL_INTERVAL_MS * 5);
+        await Promise.resolve();
+      });
+
+      // Zero background requests while hidden
+      expect(MarketApi.getIndices).toHaveBeenCalledTimes(1);
+
+      // Return visible
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "visible",
+      });
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        get: () => false,
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+      });
+
+      expect(MarketApi.getIndices).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("respects HTTP 429 Retry-After header without retry storm", async () => {
+    jest.useFakeTimers();
+    try {
+      (MarketApi.getIndices as jest.Mock)
+        .mockRejectedValueOnce({
+          response: {
+            status: 429,
+            headers: { "retry-after": "25" },
+            data: { error: { code: "RATE_LIMIT_EXCEEDED", message: "Slow down", retryAfterSeconds: 25 } },
+          },
+        })
+        .mockResolvedValue({
+          success: true,
+          data: { items: [mockNiftySummary, mockSensexSummary] },
+        });
+
+      render(
+        <AuthProvider autoBootstrap={false}>
+          <MarketProvider>
+            <MarketConsumer />
+          </MarketProvider>
+        </AuthProvider>
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByText("Authenticate"));
+        await Promise.resolve();
+      });
+      expect(MarketApi.getIndices).toHaveBeenCalledTimes(1);
+
+      // Advance 20s (< 25s Retry-After): must NOT retry early
+      await act(async () => {
+        jest.advanceTimersByTime(20000);
+        await Promise.resolve();
+      });
+      expect(MarketApi.getIndices).toHaveBeenCalledTimes(1);
+
+      // Advance remaining 6s (total 26s >= 25s Retry-After): recovers cleanly
+      await act(async () => {
+        jest.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(MarketApi.getIndices).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("indices-count")).toHaveTextContent("2");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("discards stale index response after auth session switches", async () => {
+    let resolveSessionA!: (v: any) => void;
+    (MarketApi.getIndices as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSessionA = resolve;
+        })
+    );
+
+    const SessionSwitcher: React.FC = () => {
+      const { setToken } = useAuth();
+      const { indices } = useMarket();
+      return (
+        <div>
+          <span data-testid="session-indices-count">{indices.length}</span>
+          <button onClick={() => setToken("token-a")}>Login A</button>
+          <button onClick={() => setToken(null)}>Logout</button>
+        </div>
+      );
+    };
+
+    render(
+      <AuthProvider autoBootstrap={false}>
+        <MarketProvider>
+          <SessionSwitcher />
+        </MarketProvider>
+      </AuthProvider>
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Login A"));
+      await Promise.resolve();
+    });
+
+    // Logout before session A's fetch resolves
+    await act(async () => {
+      fireEvent.click(screen.getByText("Logout"));
+      await Promise.resolve();
+    });
+
+    // Resolve stale response from session A
+    await act(async () => {
+      resolveSessionA({
+        success: true,
+        data: { items: [mockNiftySummary, mockSensexSummary] },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId("session-indices-count")).toHaveTextContent("0");
   });
 });

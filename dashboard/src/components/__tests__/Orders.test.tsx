@@ -5,6 +5,10 @@ import { PortfolioProvider, usePortfolio } from "../../context/PortfolioContext"
 import { OrdersApi, PortfolioApi, AccountsApi } from "../../api/client";
 import { Orders } from "../Orders";
 import { OrderDto } from "../../api/types";
+import {
+  resetInFlightGetCacheForTesting,
+  resetRateLimitCooldownsForTesting,
+} from "../../utils/requestControl";
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -533,5 +537,65 @@ describe("Orders Component — Asynchronous Concurrency & Race Protection Suite"
       expect(screen.queryByText("Loading orders...")).not.toBeInTheDocument();
       expect(screen.getByText("INFY")).toBeInTheDocument();
     });
+  });
+
+  test("does not poll /api/v1/orders excessively over 5 minutes and respects 429 Retry-After cooldown", async () => {
+    jest.useFakeTimers();
+    resetInFlightGetCacheForTesting();
+    resetRateLimitCooldownsForTesting();
+    try {
+      const getOrdersSpy = jest
+        .spyOn(OrdersApi, "getOrders")
+        .mockResolvedValueOnce({
+          success: true,
+          data: {
+            items: [mockOrders[0]],
+            pagination: { page: 1, limit: 50, total: 1, totalPages: 1 },
+          },
+        })
+        .mockRejectedValueOnce({
+          response: {
+            status: 429,
+            headers: { "retry-after": "12" },
+            data: {
+              error: {
+                code: "RATE_LIMIT_EXCEEDED",
+                message: "Too many read requests.",
+                retryAfterSeconds: 12,
+              },
+            },
+          },
+        });
+
+      renderOrdersView();
+
+      await act(async () => {
+        fireEvent.click(screen.getByText("Login User 1"));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getOrdersSpy).toHaveBeenCalledTimes(1);
+
+      // Advance 5 full minutes: Orders view must NOT run background polling
+      await act(async () => {
+        jest.advanceTimersByTime(5 * 60 * 1000);
+        await Promise.resolve();
+      });
+      expect(getOrdersSpy).toHaveBeenCalledTimes(1);
+
+      // Manual refresh hits 429 -> button enters Retry-After cooldown
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getOrdersSpy).toHaveBeenCalledTimes(2);
+      const cooldownBtn = screen.getByRole("button", { name: /Retry in \d+s/i });
+      expect(cooldownBtn).toBeDisabled();
+    } finally {
+      resetRateLimitCooldownsForTesting();
+      jest.useRealTimers();
+    }
   });
 });

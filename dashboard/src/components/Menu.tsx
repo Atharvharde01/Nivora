@@ -1,20 +1,23 @@
 /**
  * NIVORA Trading Platform — Primary Navigation Menu
- * Handles route navigation, active route styling, authenticated user display name,
- * user profile dropdown (My Profile + Logout), outside profile-update toast, and server logout.
+ * Handles route navigation, responsive mobile nav menu, authenticated user display name,
+ * user profile dropdown (My Profile, Public Website, Logout), outside toast, and server logout.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 import {
   CheckCircleOutline,
   Close as CloseIcon,
   KeyboardArrowDown,
   Logout as LogoutIcon,
   ManageAccountsOutlined,
+  Menu as MenuIcon,
+  OpenInNew,
   PersonOutline,
 } from "@mui/icons-material";
 import { useAuth } from "../context/AuthContext";
+import { frontendURL } from "../api/client";
 import { AuthUserDto } from "../api/types";
 import {
   getUserAvatarInitials,
@@ -27,10 +30,13 @@ const PROFILE_TOAST_DURATION_MS = 4000;
 export const Menu: React.FC = () => {
   const { isAuthenticated, user, logout, isLoggingOut } = useAuth();
   const [isMenuOpen, setIsMenuOpen] = useState<boolean>(false);
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState<boolean>(false);
   const [isProfileOpen, setIsProfileOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const menuWrapperRef = useRef<HTMLDivElement | null>(null);
+  const navContainerRef = useRef<HTMLElement | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { pathname } = useLocation();
 
   const displayLabel = getUserDisplayName(user);
   const initials = getUserAvatarInitials(user);
@@ -43,26 +49,40 @@ export const Menu: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    setIsMobileNavOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
     return () => {
       clearToastTimer();
     };
   }, [clearToastTimer]);
 
   useEffect(() => {
-    if (!isMenuOpen) {
+    if (!isMenuOpen && !isMobileNavOpen) {
       return;
     }
     const handleClickOutside = (event: MouseEvent) => {
+      const target = event.target as Node;
       if (
+        isMenuOpen &&
         menuWrapperRef.current &&
-        !menuWrapperRef.current.contains(event.target as Node)
+        !menuWrapperRef.current.contains(target)
       ) {
         setIsMenuOpen(false);
+      }
+      if (
+        isMobileNavOpen &&
+        navContainerRef.current &&
+        !navContainerRef.current.contains(target)
+      ) {
+        setIsMobileNavOpen(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setIsMenuOpen(false);
+        setIsMobileNavOpen(false);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
@@ -71,7 +91,7 @@ export const Menu: React.FC = () => {
       document.removeEventListener("mousedown", handleClickOutside);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isMenuOpen]);
+  }, [isMenuOpen, isMobileNavOpen]);
 
   const handleOpenProfile = () => {
     setIsMenuOpen(false);
@@ -99,19 +119,31 @@ export const Menu: React.FC = () => {
 
   const handleLogoutClick = () => {
     setIsMenuOpen(false);
+    setIsMobileNavOpen(false);
     clearToastTimer();
     setToastMessage(null);
     void logout();
   };
 
+  const closeMobileNav = () => setIsMobileNavOpen(false);
+
   return (
     <>
-      <nav className="menu-container" aria-label="Main Navigation">
-        <ul className="nav-links">
+      <nav
+        className="menu-container"
+        aria-label="Main Navigation"
+        ref={navContainerRef}
+      >
+        <ul
+          id="dashboard-primary-nav"
+          className={`nav-links ${isMobileNavOpen ? "mobile-open" : ""}`}
+          data-testid="dashboard-nav-links"
+        >
           <li>
             <NavLink
               to="/"
               end
+              onClick={closeMobileNav}
               className={({ isActive }) =>
                 isActive ? "nav-link active" : "nav-link"
               }
@@ -122,6 +154,7 @@ export const Menu: React.FC = () => {
           <li>
             <NavLink
               to="/markets"
+              onClick={closeMobileNav}
               className={({ isActive }) =>
                 isActive ? "nav-link active" : "nav-link"
               }
@@ -132,6 +165,7 @@ export const Menu: React.FC = () => {
           <li>
             <NavLink
               to="/orders"
+              onClick={closeMobileNav}
               className={({ isActive }) =>
                 isActive ? "nav-link active" : "nav-link"
               }
@@ -142,6 +176,7 @@ export const Menu: React.FC = () => {
           <li>
             <NavLink
               to="/trades"
+              onClick={closeMobileNav}
               className={({ isActive }) =>
                 isActive ? "nav-link active" : "nav-link"
               }
@@ -152,6 +187,7 @@ export const Menu: React.FC = () => {
           <li>
             <NavLink
               to="/holdings"
+              onClick={closeMobileNav}
               className={({ isActive }) =>
                 isActive ? "nav-link active" : "nav-link"
               }
@@ -162,6 +198,7 @@ export const Menu: React.FC = () => {
           <li>
             <NavLink
               to="/positions"
+              onClick={closeMobileNav}
               className={({ isActive }) =>
                 isActive ? "nav-link active" : "nav-link"
               }
@@ -172,6 +209,7 @@ export const Menu: React.FC = () => {
           <li>
             <NavLink
               to="/funds"
+              onClick={closeMobileNav}
               className={({ isActive }) =>
                 isActive ? "nav-link active" : "nav-link"
               }
@@ -182,6 +220,7 @@ export const Menu: React.FC = () => {
           <li>
             <NavLink
               to="/apps"
+              onClick={closeMobileNav}
               className={({ isActive }) =>
                 isActive ? "nav-link active" : "nav-link"
               }
@@ -192,6 +231,22 @@ export const Menu: React.FC = () => {
         </ul>
 
         <div className="nav-divider" />
+
+        {/* Mobile Navigation Toggle (shown on <= 1100px) */}
+        <button
+          type="button"
+          className="mobile-nav-toggle"
+          onClick={() => setIsMobileNavOpen((prev) => !prev)}
+          aria-label="Toggle dashboard navigation"
+          aria-expanded={isMobileNavOpen}
+          aria-controls="dashboard-primary-nav"
+        >
+          {isMobileNavOpen ? (
+            <CloseIcon sx={{ fontSize: 19 }} />
+          ) : (
+            <MenuIcon sx={{ fontSize: 19 }} />
+          )}
+        </button>
 
         {/* Authenticated User Profile Menu */}
         <div className="nav-session" ref={menuWrapperRef}>
@@ -259,6 +314,16 @@ export const Menu: React.FC = () => {
                     <span>My Profile</span>
                   </button>
 
+                  <a
+                    href={frontendURL}
+                    role="menuitem"
+                    className="user-menu-item user-menu-link"
+                    onClick={() => setIsMenuOpen(false)}
+                  >
+                    <OpenInNew sx={{ fontSize: 17 }} />
+                    <span>Public Website</span>
+                  </a>
+
                   <button
                     type="button"
                     role="menuitem"
@@ -296,7 +361,9 @@ export const Menu: React.FC = () => {
           aria-live="polite"
           data-testid="profile-success-toast"
         >
-          <CheckCircleOutline sx={{ fontSize: 18, color: "#059669", flexShrink: 0 }} />
+          <CheckCircleOutline
+            sx={{ fontSize: 18, color: "#059669", flexShrink: 0 }}
+          />
           <span className="profile-toast-text">{toastMessage}</span>
           <button
             type="button"

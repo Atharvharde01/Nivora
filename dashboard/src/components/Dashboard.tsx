@@ -1,10 +1,12 @@
 /**
  * NIVORA Trading Platform — Dashboard Layout
- * Renders the persistent Marketwatch left sidebar and dynamic view routes.
+ * Renders the persistent Marketwatch left sidebar (sliding drawer on tablet/mobile)
+ * and dynamic authenticated trading view routes.
  */
 
-import React from "react";
+import React, { useEffect } from "react";
 import { Route, Routes } from "react-router-dom";
+import { Close as CloseIcon } from "@mui/icons-material";
 
 import WatchList from "./WatchList";
 import Summary from "./Summary";
@@ -16,10 +18,62 @@ import Positions from "./Positions";
 import Funds from "./Funds";
 import Apps from "./Apps";
 
-export const Dashboard: React.FC = () => {
+export interface DashboardProps {
+  isWatchlistOpen?: boolean;
+  onCloseWatchlist?: () => void;
+}
+
+export const Dashboard: React.FC<DashboardProps> = ({
+  isWatchlistOpen = false,
+  onCloseWatchlist,
+}) => {
+  useEffect(() => {
+    if (!isWatchlistOpen || !onCloseWatchlist) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onCloseWatchlist();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isWatchlistOpen, onCloseWatchlist]);
+
   return (
     <div className="dashboard-container">
-      <WatchList />
+      {isWatchlistOpen && onCloseWatchlist && (
+        <div
+          className="dashboard-sidebar-backdrop"
+          role="presentation"
+          onClick={onCloseWatchlist}
+          data-testid="marketwatch-backdrop"
+        />
+      )}
+
+      <aside
+        className={`dashboard-sidebar-slot ${isWatchlistOpen ? "open" : ""}`}
+        aria-label="Marketwatch Sidebar"
+        data-testid="marketwatch-sidebar"
+      >
+        {onCloseWatchlist && (
+          <div className="mobile-sidebar-header">
+            <span className="mobile-sidebar-title">Marketwatch</span>
+            <button
+              type="button"
+              className="mobile-sidebar-close"
+              onClick={onCloseWatchlist}
+              aria-label="Close Marketwatch"
+            >
+              <CloseIcon sx={{ fontSize: 18 }} />
+            </button>
+          </div>
+        )}
+        <WatchList isDrawerOpen={isWatchlistOpen} />
+      </aside>
+
       <main className="content">
         <Routes>
           <Route path="/" element={<Summary />} />

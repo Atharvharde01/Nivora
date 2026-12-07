@@ -8,7 +8,10 @@ import {
   paginationQuerySchema,
   resetAccountBodySchema,
 } from "../../shared/validation/schemas";
-import { accountResetRateLimiter } from "../../shared/security";
+import {
+  accountResetRateLimiter,
+  authenticatedReadRateLimiter,
+} from "../../shared/security";
 
 export function createAccountRouter(
   controller: AccountController,
@@ -18,24 +21,28 @@ export function createAccountRouter(
 
   router.use(authMiddleware);
 
-  router.get("/active", controller.getActiveAccount);
+  router.get("/active", authenticatedReadRateLimiter, controller.getActiveAccount);
   router.get(
     "/",
+    authenticatedReadRateLimiter,
     validateRequest({ query: paginationQuerySchema }),
     controller.listAccounts
   );
   router.get(
     "/:accountId",
+    authenticatedReadRateLimiter,
     validateRequest({ params: accountIdParamsSchema }),
     controller.getAccountById
   );
   router.get(
     "/:accountId/balance",
+    authenticatedReadRateLimiter,
     validateRequest({ params: accountIdParamsSchema }),
     controller.getAccountBalance
   );
   router.get(
     "/:accountId/ledger",
+    authenticatedReadRateLimiter,
     validateRequest({
       params: accountIdParamsSchema,
       query: listLedgerQuerySchema,

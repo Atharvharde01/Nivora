@@ -1,56 +1,63 @@
+/**
+ * NIVORA Homepage — Core Platform Capabilities Overview
+ * Highlights genuinely implemented NIVORA features without fabricated brokerage claims.
+ */
+
 import React from "react";
+
+const CAPABILITIES = [
+  {
+    icon: "bi-list-check",
+    title: "Marketwatch & Watchlists",
+    description:
+      "Search 50 simulated NSE equities across 10 sectors, build personal watchlists, reorder items, and watch live bid/ask quotes.",
+  },
+  {
+    icon: "bi-bar-chart-line",
+    title: "Interactive Candlestick Charts",
+    description:
+      "Analyze synthetic NIFTY 50, SENSEX, and individual equities across five timeframes (1m, 5m, 15m, 1h, 1d) with IST timestamps.",
+  },
+  {
+    icon: "bi-arrow-left-right",
+    title: "Simulated BUY & SELL Orders",
+    description:
+      "Execute server-verified market buy and sell orders with cash margin validation, idempotent submission, and full order logs.",
+  },
+  {
+    icon: "bi-wallet2",
+    title: "Virtual Portfolio & Ledger",
+    description:
+      "Track Holdings, open Positions, executed Trades, realized and unrealized P&L, and atomic cash ledger entries in real time.",
+  },
+] as const;
 
 const Awards: React.FC = () => {
   return (
-    <div className="container mt-5 mb-5">
-      <div className="row">
-        <div className="col-6 p-5">
-          <img src="media/images/largestBroker.svg" alt="Largest stock broker" />
-        </div>
-        <div className="col-6 p-5 mt-5">
-          <h1>Largest stock broker in India</h1>
-          <p className="mb-5 ">
-            2+ million Zerodha clients contribute to over 15% of all retail
-            order volumes in India daily by trading and investing in:
+    <section className="nivora-page-section">
+      <div className="nivora-container">
+        <div className="nivora-section-header">
+          <h2>Built for realistic market practice</h2>
+          <p>
+            Every component on NIVORA mirrors a real trading workspace while
+            keeping your learning completely risk-free.
           </p>
-          <div className="row fs-5">
-            <div className="col-6">
-              <ul>
-                <li>
-                  <p>Futures and Options</p>
-                </li>
-                <li>
-                  <p>Commodity derivatives</p>
-                </li>
-                <li>
-                  <p>Currency derivatives</p>
-                </li>
-              </ul>
-            </div>
-            <div className="col-6">
-              <ul>
-                <li>
-                  <p>Stocks & IPOs</p>
-                </li>
-                <li>
-                  <p>Direct mutual funds</p>
-                </li>
-                <li>
-                  <p>Bonds and Govt. Securities</p>
-                </li>
-              </ul>
-            </div>
-          </div>
-          <img
-            src="media/images/pressLogos.png"
-            style={{ width: "90%" }}
-            alt="Press logos"
-          />
+        </div>
+
+        <div className="nivora-card-grid-4">
+          {CAPABILITIES.map((item) => (
+            <article key={item.title} className="nivora-card">
+              <div className="nivora-feature-icon-box" aria-hidden="true">
+                <i className={`bi ${item.icon}`} />
+              </div>
+              <h3>{item.title}</h3>
+              <p>{item.description}</p>
+            </article>
+          ))}
         </div>
       </div>
-    </div>
+    </section>
   );
 };
 
 export default Awards;
-

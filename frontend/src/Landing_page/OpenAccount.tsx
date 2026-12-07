@@ -1,28 +1,29 @@
+/**
+ * NIVORA Public Website — Shared Call-to-Action Banner
+ * Directs prospective and returning users to the unified `/signup` OTP experience.
+ */
+
 import React from "react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 const OpenAccount: React.FC = () => {
-  const navigate = useNavigate();
   return (
-    <div className="container p-5 mb-5 mt-3">
-      <div className="row text-center">
-        <h1 className="mt-5 mb-3">Open a Zerodha account</h1>
-        <p className="text-muted">
-          Modern platforms and apps, ₹0 investments, and flat ₹20 intraday and
-          F&O trades.
-        </p>
-        <button
-          type="button"
-          className="p-2 btn btn-primary fs-5 mt-3 mb-5 "
-          style={{ width: "20%", margin: "0 auto" }}
-          onClick={() => navigate("/signup")}
-        >
-          Sign up Now
-        </button>
+    <section className="nivora-page-section">
+      <div className="nivora-container">
+        <div className="nivora-cta-banner">
+          <h2>Start practicing on NIVORA today</h2>
+          <p>
+            Create a free simulated account with passwordless email OTP, receive
+            ₹10,00,000 in virtual practice capital, and explore the trading
+            dashboard right away.
+          </p>
+          <Link to="/signup" className="nivora-btn nivora-btn-primary nivora-btn-lg">
+            Start Trading
+          </Link>
+        </div>
       </div>
-    </div>
+    </section>
   );
 };
 
 export default OpenAccount;
-

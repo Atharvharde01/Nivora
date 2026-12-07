@@ -1,12 +1,17 @@
 /**
  * NIVORA Trading Platform — TopBar Component
- * Displays NIVORA brand logo, persistent synthetic NIFTY 50 and SENSEX ticker indicators,
- * and primary navigation menu with developer session controls.
+ * Displays NIVORA brand logo, responsive Marketwatch drawer toggle,
+ * persistent synthetic NIFTY 50 and SENSEX ticker indicators, and navigation menu.
  */
 
 import React from "react";
 import { Link } from "react-router-dom";
-import { TrendingUp, TrendingDown, Remove } from "@mui/icons-material";
+import {
+  TrendingUp,
+  TrendingDown,
+  Remove,
+  FormatListBulleted,
+} from "@mui/icons-material";
 import { useMarket } from "../context/MarketContext";
 import {
   bpsToPercent,
@@ -16,8 +21,17 @@ import {
 } from "../api/types";
 import Menu from "./Menu";
 
-export const TopBar: React.FC = () => {
-  const { indices, indicesLoading, selectInstrument, selectedInstrument } = useMarket();
+export interface TopBarProps {
+  isWatchlistOpen?: boolean;
+  onToggleWatchlist?: () => void;
+}
+
+export const TopBar: React.FC<TopBarProps> = ({
+  isWatchlistOpen = false,
+  onToggleWatchlist,
+}) => {
+  const { indices, indicesLoading, selectInstrument, selectedInstrument } =
+    useMarket();
 
   const nifty = indices.find((idx) => idx.symbol === "NIFTY50");
   const sensex = indices.find((idx) => idx.symbol === "SENSEX");
@@ -42,10 +56,34 @@ export const TopBar: React.FC = () => {
     });
   };
 
+  const handleKeyActivate = (
+    event: React.KeyboardEvent<HTMLDivElement>,
+    handler: () => void
+  ) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      handler();
+    }
+  };
+
   return (
     <header className="topbar-container" role="banner">
       {/* Brand & Left Indices Area */}
       <div className="topbar-left">
+        {onToggleWatchlist && (
+          <button
+            type="button"
+            className={`mobile-watchlist-toggle ${isWatchlistOpen ? "active" : ""}`}
+            onClick={onToggleWatchlist}
+            aria-label="Toggle Marketwatch"
+            aria-expanded={isWatchlistOpen}
+            title="Toggle Marketwatch sidebar"
+          >
+            <FormatListBulleted sx={{ fontSize: 18 }} />
+            <span className="mobile-toggle-label">Watchlist</span>
+          </button>
+        )}
+
         <Link to="/" className="topbar-brand" title="NIVORA Dashboard">
           <img
             src="/nivora-logo.svg"
@@ -56,7 +94,7 @@ export const TopBar: React.FC = () => {
         </Link>
 
         {/* Indices Tickers */}
-        <div className="indices-container">
+        <div className="indices-container" aria-label="Market Indices">
           {/* NIFTY 50 Pill */}
           <div
             className={`index-pill ${
@@ -66,6 +104,7 @@ export const TopBar: React.FC = () => {
                 : ""
             }`}
             onClick={handleSelectNifty}
+            onKeyDown={(e) => handleKeyActivate(e, handleSelectNifty)}
             role="button"
             tabIndex={0}
             title="Click to view NIFTY 50 in workspace"
@@ -111,6 +150,7 @@ export const TopBar: React.FC = () => {
               selectedInstrument.symbol === "SENSEX" ? "active" : ""
             }`}
             onClick={handleSelectSensex}
+            onKeyDown={(e) => handleKeyActivate(e, handleSelectSensex)}
             role="button"
             tabIndex={0}
             title="Click to view SENSEX in workspace"
@@ -152,7 +192,7 @@ export const TopBar: React.FC = () => {
         </div>
       </div>
 
-      {/* Primary Navigation Menu */}
+      {/* Right Navigation Menu */}
       <Menu />
     </header>
   );

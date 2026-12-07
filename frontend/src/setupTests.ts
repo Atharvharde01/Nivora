@@ -16,3 +16,7 @@ if (typeof globalThis.TextDecoder === "undefined") {
   (globalThis as unknown as { TextDecoder: typeof TextDecoder }).TextDecoder =
     TextDecoder;
 }
+
+if (typeof window !== "undefined") {
+  window.scrollTo = () => {};
+}

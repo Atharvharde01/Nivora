@@ -2,6 +2,7 @@ import { Router, RequestHandler } from "express";
 import { UserController } from "./user.controller";
 import { validateRequest } from "../../shared/validation/validation.middleware";
 import { updateUserProfileBodySchema } from "../../shared/validation/schemas";
+import { profileUpdateRateLimiter } from "../../shared/security";
 
 export function createUserRouter(
   controller: UserController,
@@ -13,6 +14,7 @@ export function createUserRouter(
 
   router.patch(
     "/me/profile",
+    profileUpdateRateLimiter,
     validateRequest({ body: updateUserProfileBodySchema }),
     controller.updateMyProfile
   );

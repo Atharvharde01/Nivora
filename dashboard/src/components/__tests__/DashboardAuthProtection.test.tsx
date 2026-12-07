@@ -364,4 +364,44 @@ describe("Dashboard Protected Routes, DisplayName & Session Lifecycle", () => {
 
     expect(screen.queryByText(/Order History/i)).not.toBeInTheDocument();
   });
+
+  test("toggles responsive Marketwatch sidebar drawer open and closed via TopBar and close button", async () => {
+    mockProtectedDataApis();
+    jest.spyOn(AuthApi, "refresh").mockResolvedValue({
+      success: true,
+      accessToken: "jwt-responsive",
+      user: {
+        id: "user-1",
+        email: "atharv@nivora.in",
+        displayName: "Atharv Harde",
+        status: "ACTIVE",
+      },
+      session: {
+        id: "sess-1",
+        status: "ACTIVE",
+        idleExpiresAt: "2026-11-26T00:00:00.000Z",
+        absoluteExpiresAt: "2026-12-19T00:00:00.000Z",
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Home />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("marketwatch-sidebar")).toBeInTheDocument();
+    });
+
+    const sidebar = screen.getByTestId("marketwatch-sidebar");
+    expect(sidebar).not.toHaveClass("open");
+
+    fireEvent.click(screen.getByRole("button", { name: "Toggle Marketwatch" }));
+    expect(sidebar).toHaveClass("open");
+    expect(screen.getByTestId("marketwatch-backdrop")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close Marketwatch" }));
+    expect(sidebar).not.toHaveClass("open");
+  });
 });

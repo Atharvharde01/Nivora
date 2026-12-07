@@ -2,13 +2,14 @@
  * NIVORA Trading Platform — Interactive Candlestick Chart
  * Powered by TradingView Lightweight Charts v5.3.0.
  *
- * Hardened Request Lifecycle (Milestone 5, Task 5.4.1):
- * - Stable request identity: `${type}:${targetSymbol}:${interval}`
- * - Monotonically increasing request generation IDs to reject stale async responses
- * - AbortController cancellation for superseded network requests
- * - Strict multi-layer guards against out-of-order race conditions
- * - Complete isolation: old requests cannot update series, legend, cache, or loading
- * - Clean polling timer replacement and unmount lifecycle management
+ * Hardened Request Lifecycle (Milestones 5.4.1 & 6.2 Stabilization):
+ * - Stable primitive request identity: `${type}:${targetSymbol}:${interval}` (no object-ref refetches)
+ * - Session-scoped short-lived client candle cache to avoid full-history refetches across route switches
+ * - Full history fetch on initial load, followed by incremental tail polling (`limit: 5`) at 30s
+ * - AbortController cancellation for both initial and polling requests
+ * - Page Visibility API pausing in hidden tabs with staggered controlled return refresh
+ * - HTTP 429 Retry-After & bounded exponential backoff with manual Retry button cooldown
+ * - Preserves user zoom/pan state via incremental `series.update()`
  */
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -38,14 +39,115 @@ import { MarketApi } from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
 import { SelectedInstrument } from "../../context/MarketContext";
 import {
+  computeBackoffDelayMs,
+  extractHttpRetryInfo,
+  isAbortError,
+  isDocumentHidden,
+  rateLimitCooldowns,
+  subscribeVisibilityChange,
+} from "../../utils/requestControl";
+import {
   formatChartPrice,
   formatUnixTimestampToIST,
   transformEquityCandles,
   transformIndexCandles,
 } from "./chart.utils";
 
-export const CHART_POLL_INTERVAL_MS = 15000;
+export const CHART_POLL_INTERVAL_MS = 30000;
+export const CHART_INCREMENTAL_POLL_LIMIT = 5;
+export const CHART_CACHE_TTL_MS = 20000;
+export const VISIBILITY_RESUME_CHART_STAGGER_MS = 500;
+
+const CHART_COOLDOWN_KEY = "market:candles";
 const INTERVALS: CandleInterval[] = ["1m", "5m", "15m", "1h", "1d"];
+const MAX_CLIENT_CANDLE_CACHE_ENTRIES = 25;
+
+interface CachedCandleSeries {
+  candles: CandlestickData<Time>[];
+  fetchedAtMs: number;
+}
+
+const clientCandleCache = new Map<string, CachedCandleSeries>();
+
+export function clearChartCandleCacheForTesting(): void {
+  clientCandleCache.clear();
+}
+
+function getCachedCandles(cacheKey: string): CachedCandleSeries | null {
+  const entry = clientCandleCache.get(cacheKey);
+  if (!entry) {
+    return null;
+  }
+  if (Date.now() - entry.fetchedAtMs > CHART_CACHE_TTL_MS) {
+    clientCandleCache.delete(cacheKey);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedCandles(cacheKey: string, candles: CandlestickData<Time>[]): void {
+  if (clientCandleCache.size >= MAX_CLIENT_CANDLE_CACHE_ENTRIES) {
+    const oldestKey = clientCandleCache.keys().next().value;
+    if (oldestKey) {
+      clientCandleCache.delete(oldestKey);
+    }
+  }
+  clientCandleCache.set(cacheKey, {
+    candles,
+    fetchedAtMs: Date.now(),
+  });
+}
+
+function mergeIncrementalCandles(
+  existing: CandlestickData<Time>[],
+  incoming: CandlestickData<Time>[]
+): {
+  merged: CandlestickData<Time>[];
+  incrementalUpdates: CandlestickData<Time>[] | null;
+} {
+  if (existing.length === 0) {
+    return { merged: incoming, incrementalUpdates: null };
+  }
+  if (incoming.length === 0) {
+    return { merged: existing, incrementalUpdates: [] };
+  }
+
+  const lastExistingTime = existing[existing.length - 1].time as number;
+  const byTime = new Map<number, CandlestickData<Time>>();
+  for (const bar of existing) {
+    byTime.set(bar.time as number, bar);
+  }
+
+  let modifiedOlderBar = false;
+  for (const bar of incoming) {
+    const t = bar.time as number;
+    const prev = byTime.get(t);
+    if (
+      t < lastExistingTime &&
+      prev &&
+      (prev.open !== bar.open ||
+        prev.high !== bar.high ||
+        prev.low !== bar.low ||
+        prev.close !== bar.close)
+    ) {
+      modifiedOlderBar = true;
+    }
+    byTime.set(t, bar);
+  }
+
+  const merged = Array.from(byTime.values()).sort(
+    (a, b) => (a.time as number) - (b.time as number)
+  );
+
+  if (modifiedOlderBar) {
+    return { merged, incrementalUpdates: null };
+  }
+
+  const incrementalUpdates = incoming.filter(
+    (bar) => (bar.time as number) >= lastExistingTime
+  );
+  return { merged, incrementalUpdates };
+}
 
 export interface CandlestickChartProps {
   instrument: SelectedInstrument;
@@ -66,13 +168,33 @@ interface LegendData {
   isNegative: boolean;
 }
 
+function buildLegend(
+  bar: CandlestickData<Time>,
+  interval: CandleInterval,
+  isIndex: boolean
+): LegendData {
+  const diff = bar.close - bar.open;
+  const pct = bar.open > 0 ? (diff / bar.open) * 100 : 0;
+  return {
+    timeStr: formatUnixTimestampToIST(bar.time as number, interval),
+    openStr: formatChartPrice(bar.open, isIndex),
+    highStr: formatChartPrice(bar.high, isIndex),
+    lowStr: formatChartPrice(bar.low, isIndex),
+    closeStr: formatChartPrice(bar.close, isIndex),
+    diffStr: (diff >= 0 ? "+" : "") + formatChartPrice(diff, isIndex),
+    pctStr: (diff >= 0 ? "+" : "") + pct.toFixed(2) + "%",
+    isPositive: diff > 0,
+    isNegative: diff < 0,
+  };
+}
+
 export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   instrument,
   interval,
   onIntervalChange,
   className = "",
 }) => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, token } = useAuth();
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -81,9 +203,21 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   // Component lifecycle and concurrency guards
   const isMountedRef = useRef<boolean>(true);
   const requestIdRef = useRef<number>(0);
+  const isInitialLoadingRef = useRef<boolean>(false);
   const isPollingRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const pollAbortControllerRef = useRef<AbortController | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pollFailCountRef = useRef<number>(0);
+  const lastFetchedAtRef = useRef<number>(0);
+
+  // Track auth session generation to discard stale cross-session responses
+  const authSessionGenRef = useRef<number>(0);
+  const prevTokenRef = useRef<string | null>(token);
+  if (prevTokenRef.current !== token) {
+    prevTokenRef.current = token;
+    authSessionGenRef.current += 1;
+  }
 
   // Track currently loaded candles to allow incremental series updates
   const lastCandlesRef = useRef<CandlestickData<Time>[]>([]);
@@ -93,60 +227,112 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   const [pollError, setPollError] = useState<string | null>(null);
   const [isEmpty, setIsEmpty] = useState<boolean>(false);
   const [legend, setLegend] = useState<LegendData | null>(null);
+  const [retryBlockedUntilMs, setRetryBlockedUntilMs] = useState<number | null>(null);
+  const [retryCooldownSec, setRetryCooldownSec] = useState<number>(0);
 
-  const isIndex = instrument.type === "index";
+  // Extract stable primitive instrument fields so parent re-renders with new object refs never refetch
+  const instrumentType = instrument.type;
+  const isIndex = instrumentType === "index";
+  const instrumentId = instrument.instrumentId;
+  const instrumentSymbol = instrument.symbol;
+  const canonicalIndexSymbol: MarketIndexSymbol = instrument.indexSymbol
+    ? instrument.indexSymbol
+    : instrument.symbol === "NIFTY 50" || instrument.symbol === "NIFTY50"
+    ? "NIFTY50"
+    : "SENSEX";
 
-  // Resolve canonical symbol for synthetic market index endpoints
-  const getIndexCanonicalSymbol = useCallback((): MarketIndexSymbol => {
-    if (instrument.indexSymbol) {
-      return instrument.indexSymbol;
-    }
-    if (instrument.symbol === "NIFTY 50" || instrument.symbol === "NIFTY50") {
-      return "NIFTY50";
-    }
-    return "SENSEX";
-  }, [instrument]);
-
-  // Stable request key uniquely identifying instrument + timeframe
   const targetSymbol = isIndex
-    ? getIndexCanonicalSymbol()
-    : instrument.instrumentId || instrument.symbol;
-  const currentRequestKey = `${instrument.type}:${targetSymbol}:${interval}`;
+    ? canonicalIndexSymbol
+    : instrumentId || instrumentSymbol;
+  const currentRequestKey = `${instrumentType}:${targetSymbol}:${interval}`;
+  const sessionCacheKey = `${token || "anon"}|${currentRequestKey}`;
+
   const activeRequestKeyRef = useRef<string>(currentRequestKey);
   activeRequestKeyRef.current = currentRequestKey;
+
+  const activeIntervalRef = useRef<CandleInterval>(interval);
+  activeIntervalRef.current = interval;
+  const activeIsIndexRef = useRef<boolean>(isIndex);
+  activeIsIndexRef.current = isIndex;
+
+  // Countdown timer for manual Retry button when server returned 429 Retry-After
+  useEffect(() => {
+    if (!retryBlockedUntilMs) {
+      setRetryCooldownSec(0);
+      return;
+    }
+
+    const updateCountdown = () => {
+      const remaining = retryBlockedUntilMs - Date.now();
+      if (remaining <= 0) {
+        setRetryBlockedUntilMs(null);
+        setRetryCooldownSec(0);
+      } else {
+        setRetryCooldownSec(Math.ceil(remaining / 1000));
+      }
+    };
+
+    updateCountdown();
+    const timer = setInterval(updateCountdown, 1000);
+    return () => clearInterval(timer);
+  }, [retryBlockedUntilMs]);
+
+  const clearPollTimer = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
 
   // ==================== ASYNCHRONOUS CANDLE FETCHING ====================
 
   const fetchCandles = useCallback(
-    async (isPolling: boolean = false) => {
+    async (isPolling: boolean = false): Promise<number> => {
+      const sessionGen = authSessionGenRef.current;
+
       if (!isAuthenticated || !isMountedRef.current) {
         if (isMountedRef.current) {
           setLoading(false);
         }
-        return;
+        return CHART_POLL_INTERVAL_MS;
+      }
+
+      // Respect active HTTP 429 cooldown for both polling and manual retry
+      const cooldownRemaining = rateLimitCooldowns.getRemainingMs(CHART_COOLDOWN_KEY);
+      if (cooldownRemaining > 0) {
+        const until = rateLimitCooldowns.getBlockedUntil(CHART_COOLDOWN_KEY);
+        if (isMountedRef.current && until) {
+          setRetryBlockedUntilMs(until);
+        }
+        return Math.max(CHART_POLL_INTERVAL_MS, cooldownRemaining);
       }
 
       if (isPolling) {
-        // Prevent duplicate background polls for the same identity
-        if (isPollingRef.current) {
-          return;
+        // Never overlap a background poll with an in-flight initial load or previous poll
+        if (isPollingRef.current || isInitialLoadingRef.current) {
+          return CHART_POLL_INTERVAL_MS;
         }
         isPollingRef.current = true;
+        if (pollAbortControllerRef.current) {
+          pollAbortControllerRef.current.abort();
+        }
+        pollAbortControllerRef.current = new AbortController();
       } else {
         // User-driven selection change or initial fetch:
-        // 1. Abort any previous in-flight request
         if (abortControllerRef.current) {
           abortControllerRef.current.abort();
           abortControllerRef.current = null;
         }
+        if (pollAbortControllerRef.current) {
+          pollAbortControllerRef.current.abort();
+          pollAbortControllerRef.current = null;
+        }
+        isPollingRef.current = false;
+        isInitialLoadingRef.current = true;
 
-        // 2. Increment request generation ID to invalidate any prior unresolved responses
         requestIdRef.current += 1;
-
-        // 3. Create fresh AbortController for this generation
         abortControllerRef.current = new AbortController();
 
-        // 4. Update UI states for the fresh selection
         setLoading(true);
         setError(null);
         setPollError(null);
@@ -155,30 +341,37 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       const thisRequestId = requestIdRef.current;
       const thisRequestKey = currentRequestKey;
       const thisSeries = seriesRef.current;
-      const abortSignal = isPolling ? undefined : abortControllerRef.current?.signal;
+      const abortSignal = isPolling
+        ? pollAbortControllerRef.current?.signal
+        : abortControllerRef.current?.signal;
 
-      const limit = INITIAL_CANDLE_LIMITS[interval];
+      // Full history on initial load; incremental tail on background polling once history is loaded
+      const useIncrementalPoll = isPolling && lastCandlesRef.current.length > 0;
+      const limit = useIncrementalPoll
+        ? CHART_INCREMENTAL_POLL_LIMIT
+        : INITIAL_CANDLE_LIMITS[interval];
+
+      let nextDelayMs = CHART_POLL_INTERVAL_MS;
 
       try {
         let transformed: CandlestickData<Time>[] = [];
 
         if (isIndex) {
-          const symbol = getIndexCanonicalSymbol();
-          const response = await MarketApi.getIndexCandles(symbol, {
+          const response = await MarketApi.getIndexCandles(canonicalIndexSymbol, {
             interval,
             limit,
             signal: abortSignal,
           });
 
-          // Guard against stale response
           if (
             !isMountedRef.current ||
+            authSessionGenRef.current !== sessionGen ||
             thisRequestId !== requestIdRef.current ||
             thisRequestKey !== activeRequestKeyRef.current ||
             seriesRef.current !== thisSeries ||
             !thisSeries
           ) {
-            return;
+            return CHART_POLL_INTERVAL_MS;
           }
 
           if (response.success && response.data && Array.isArray(response.data.candles)) {
@@ -187,28 +380,25 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
             throw new Error(response.message || "Failed to load index candle data");
           }
         } else {
-          if (!instrument.instrumentId) {
-            throw new Error(`Instrument ID is missing for ${instrument.symbol}`);
+          if (!instrumentId) {
+            throw new Error(`Instrument ID is missing for ${instrumentSymbol}`);
           }
 
-          const response = await MarketApi.getInstrumentCandles(
-            instrument.instrumentId,
-            {
-              interval,
-              limit,
-              signal: abortSignal,
-            }
-          );
+          const response = await MarketApi.getInstrumentCandles(instrumentId, {
+            interval,
+            limit,
+            signal: abortSignal,
+          });
 
-          // Guard against stale response
           if (
             !isMountedRef.current ||
+            authSessionGenRef.current !== sessionGen ||
             thisRequestId !== requestIdRef.current ||
             thisRequestKey !== activeRequestKeyRef.current ||
             seriesRef.current !== thisSeries ||
             !thisSeries
           ) {
-            return;
+            return CHART_POLL_INTERVAL_MS;
           }
 
           if (response.success && response.data && Array.isArray(response.data.candles)) {
@@ -218,111 +408,124 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
           }
         }
 
-        // Final state validation before applying to series
         if (
           !isMountedRef.current ||
+          authSessionGenRef.current !== sessionGen ||
           thisRequestId !== requestIdRef.current ||
           thisRequestKey !== activeRequestKeyRef.current ||
           seriesRef.current !== thisSeries ||
           !thisSeries
         ) {
-          return;
+          return CHART_POLL_INTERVAL_MS;
         }
 
-        if (transformed.length === 0) {
+        if (transformed.length === 0 && !useIncrementalPoll) {
           setIsEmpty(true);
           lastCandlesRef.current = [];
           thisSeries.setData([]);
-        } else {
+        } else if (transformed.length > 0) {
           setIsEmpty(false);
 
-          const prev = lastCandlesRef.current;
-          const canIncrementalUpdate =
-            isPolling &&
-            prev.length > 0 &&
-            prev.length === transformed.length &&
-            prev[prev.length - 1].time === transformed[transformed.length - 1].time;
-
-          if (canIncrementalUpdate) {
-            const lastCandle = transformed[transformed.length - 1];
-            thisSeries.update(lastCandle);
+          if (useIncrementalPoll) {
+            const { merged, incrementalUpdates } = mergeIncrementalCandles(
+              lastCandlesRef.current,
+              transformed
+            );
+            if (incrementalUpdates !== null) {
+              for (const bar of incrementalUpdates) {
+                thisSeries.update(bar);
+              }
+            } else {
+              thisSeries.setData(merged);
+            }
+            lastCandlesRef.current = merged;
           } else {
             thisSeries.setData(transformed);
             if (!isPolling) {
               chartRef.current?.timeScale().fitContent();
             }
+            lastCandlesRef.current = transformed;
           }
 
-          lastCandlesRef.current = transformed;
+          setCachedCandles(sessionCacheKey, lastCandlesRef.current);
 
-          const latest = transformed[transformed.length - 1];
-          const diff = latest.close - latest.open;
-          const pct = latest.open > 0 ? (diff / latest.open) * 100 : 0;
-          setLegend({
-            timeStr: formatUnixTimestampToIST(latest.time as number, interval),
-            openStr: formatChartPrice(latest.open, isIndex),
-            highStr: formatChartPrice(latest.high, isIndex),
-            lowStr: formatChartPrice(latest.low, isIndex),
-            closeStr: formatChartPrice(latest.close, isIndex),
-            diffStr: (diff >= 0 ? "+" : "") + formatChartPrice(diff, isIndex),
-            pctStr: (diff >= 0 ? "+" : "") + pct.toFixed(2) + "%",
-            isPositive: diff > 0,
-            isNegative: diff < 0,
-          });
+          const latest = lastCandlesRef.current[lastCandlesRef.current.length - 1];
+          if (latest) {
+            setLegend(buildLegend(latest, interval, isIndex));
+          }
         }
 
+        pollFailCountRef.current = 0;
+        lastFetchedAtRef.current = Date.now();
+        rateLimitCooldowns.clear(CHART_COOLDOWN_KEY);
+        setRetryBlockedUntilMs(null);
         setError(null);
         setPollError(null);
       } catch (err: unknown) {
-        // Discard errors from stale or superseded requests
         if (
           !isMountedRef.current ||
+          authSessionGenRef.current !== sessionGen ||
           thisRequestId !== requestIdRef.current ||
           thisRequestKey !== activeRequestKeyRef.current
         ) {
-          return;
+          return CHART_POLL_INTERVAL_MS;
         }
 
-        // Ignore intentional cancellations
-        const isAbortError =
-          (err instanceof Error &&
-            (err.name === "AbortError" ||
-              err.name === "CanceledError" ||
-              err.message.includes("canceled") ||
-              err.message.includes("aborted"))) ||
-          (err as any)?.code === "ERR_CANCELED";
-
-        if (isAbortError) {
-          return;
+        if (isAbortError(err)) {
+          return CHART_POLL_INTERVAL_MS;
         }
 
-        const errorMsg =
-          err instanceof Error ? err.message : "Failed to fetch market candles";
-        if (isPolling) {
-          // Keep existing chart visible during background refresh glitches
-          setPollError(errorMsg);
+        const retryInfo = extractHttpRetryInfo(err, "Failed to fetch market candles");
+
+        if (retryInfo.isRateLimited || retryInfo.isServerError) {
+          pollFailCountRef.current += 1;
+          const backoffMs = computeBackoffDelayMs(pollFailCountRef.current, {
+            retryAfterMs: retryInfo.retryAfterMs,
+            baseDelayMs: CHART_POLL_INTERVAL_MS,
+            maxDelayMs: 60000,
+          });
+          if (retryInfo.isRateLimited) {
+            const until = rateLimitCooldowns.setCooldown(CHART_COOLDOWN_KEY, backoffMs);
+            setRetryBlockedUntilMs(until);
+          }
+          nextDelayMs = Math.max(CHART_POLL_INTERVAL_MS, backoffMs);
+        }
+
+        if (isPolling || lastCandlesRef.current.length > 0) {
+          // Keep existing loaded chart visible during transient background refresh glitches
+          setPollError(retryInfo.message);
         } else {
-          setError(errorMsg);
+          setError(retryInfo.message);
         }
       } finally {
         if (isPolling) {
           isPollingRef.current = false;
-        } else if (
-          isMountedRef.current &&
-          thisRequestId === requestIdRef.current &&
-          thisRequestKey === activeRequestKeyRef.current
-        ) {
-          setLoading(false);
+        } else {
+          if (thisRequestId === requestIdRef.current) {
+            isInitialLoadingRef.current = false;
+          }
+          if (
+            isMountedRef.current &&
+            authSessionGenRef.current === sessionGen &&
+            thisRequestId === requestIdRef.current &&
+            thisRequestKey === activeRequestKeyRef.current
+          ) {
+            setLoading(false);
+          }
         }
       }
+
+      return nextDelayMs;
     },
     [
       isAuthenticated,
       interval,
       isIndex,
-      instrument,
-      getIndexCanonicalSymbol,
+      canonicalIndexSymbol,
+      instrumentId,
+      instrumentSymbol,
       currentRequestKey,
+      sessionCacheKey,
     ]
   );
 
@@ -344,7 +547,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       layout: {
         background: { type: ColorType.Solid, color: "#ffffff" },
         textColor: "#555555",
-        attributionLogo: true, // Required by TradingView license
+        attributionLogo: true,
       },
       grid: {
         vertLines: { color: "#f0f3f8" },
@@ -363,8 +566,10 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       },
       localization: {
         locale: "en-IN",
-        timeFormatter: (time: number) => formatUnixTimestampToIST(time, interval),
-        priceFormatter: (price: number) => formatChartPrice(price, isIndex),
+        timeFormatter: (time: number) =>
+          formatUnixTimestampToIST(time, activeIntervalRef.current),
+        priceFormatter: (price: number) =>
+          formatChartPrice(price, activeIsIndexRef.current),
       },
     });
 
@@ -380,7 +585,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       wickDownColor: "#f23645",
       priceFormat: {
         type: "custom",
-        formatter: (price: number) => formatChartPrice(price, isIndex),
+        formatter: (price: number) =>
+          formatChartPrice(price, activeIsIndexRef.current),
         minMove: 0.05,
       },
     });
@@ -394,38 +600,20 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         const candles = lastCandlesRef.current;
         if (candles.length > 0) {
           const latest = candles[candles.length - 1];
-          const diff = latest.close - latest.open;
-          const pct = latest.open > 0 ? (diff / latest.open) * 100 : 0;
-          setLegend({
-            timeStr: formatUnixTimestampToIST(latest.time as number, interval),
-            openStr: formatChartPrice(latest.open, isIndex),
-            highStr: formatChartPrice(latest.high, isIndex),
-            lowStr: formatChartPrice(latest.low, isIndex),
-            closeStr: formatChartPrice(latest.close, isIndex),
-            diffStr: (diff >= 0 ? "+" : "") + formatChartPrice(diff, isIndex),
-            pctStr: (diff >= 0 ? "+" : "") + pct.toFixed(2) + "%",
-            isPositive: diff > 0,
-            isNegative: diff < 0,
-          });
+          setLegend(
+            buildLegend(latest, activeIntervalRef.current, activeIsIndexRef.current)
+          );
         }
         return;
       }
 
-      const bar = param.seriesData.get(seriesRef.current) as CandlestickData<Time> | undefined;
+      const bar = param.seriesData.get(seriesRef.current) as
+        | CandlestickData<Time>
+        | undefined;
       if (bar) {
-        const diff = bar.close - bar.open;
-        const pct = bar.open > 0 ? (diff / bar.open) * 100 : 0;
-        setLegend({
-          timeStr: formatUnixTimestampToIST(bar.time as number, interval),
-          openStr: formatChartPrice(bar.open, isIndex),
-          highStr: formatChartPrice(bar.high, isIndex),
-          lowStr: formatChartPrice(bar.low, isIndex),
-          closeStr: formatChartPrice(bar.close, isIndex),
-          diffStr: (diff >= 0 ? "+" : "") + formatChartPrice(diff, isIndex),
-          pctStr: (diff >= 0 ? "+" : "") + pct.toFixed(2) + "%",
-          isPositive: diff > 0,
-          isNegative: diff < 0,
-        });
+        setLegend(
+          buildLegend(bar, activeIntervalRef.current, activeIsIndexRef.current)
+        );
       }
     });
 
@@ -443,13 +631,14 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
     return () => {
       isMountedRef.current = false;
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
+      clearPollTimer();
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
+      }
+      if (pollAbortControllerRef.current) {
+        pollAbortControllerRef.current.abort();
+        pollAbortControllerRef.current = null;
       }
       resizeObserver.disconnect();
       chart.remove();
@@ -485,48 +674,125 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     }
   }, [interval, isIndex]);
 
-  // 3. Selection change effect: resets old candle data, aborts stale requests, and starts fetch + polling
+  // 3. Selection change effect: reuses fresh cache when available, else fetches initial history & chains 30s incremental polls
   useEffect(() => {
-    // Clear existing polling timer
-    if (pollTimerRef.current) {
-      clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
+    clearPollTimer();
+    pollFailCountRef.current = 0;
 
     if (!isAuthenticated) {
       setLoading(false);
       return;
     }
 
-    // Isolate chart display: clear previous instrument's candles to avoid visual leakage
-    lastCandlesRef.current = [];
-    if (seriesRef.current) {
-      seriesRef.current.setData([]);
+    let cancelled = false;
+
+    const scheduleNextPoll = (delayMs: number) => {
+      clearPollTimer();
+      if (cancelled || isDocumentHidden()) {
+        return;
+      }
+      pollTimerRef.current = setTimeout(async () => {
+        if (cancelled || isDocumentHidden()) {
+          return;
+        }
+        const nextDelay = await fetchCandles(true);
+        if (!cancelled && !isDocumentHidden()) {
+          scheduleNextPoll(nextDelay);
+        }
+      }, delayMs);
+    };
+
+    const cached = getCachedCandles(sessionCacheKey);
+    if (cached && cached.candles.length > 0 && seriesRef.current) {
+      // Reuse already-loaded history without refetching the entire dataset
+      requestIdRef.current += 1;
+      lastCandlesRef.current = cached.candles;
+      lastFetchedAtRef.current = cached.fetchedAtMs;
+      seriesRef.current.setData(cached.candles);
+      chartRef.current?.timeScale().fitContent();
+      setIsEmpty(false);
+      setError(null);
+      setPollError(null);
+      setLoading(false);
+      setLegend(
+        buildLegend(
+          cached.candles[cached.candles.length - 1],
+          interval,
+          isIndex
+        )
+      );
+
+      const ageMs = Date.now() - cached.fetchedAtMs;
+      const remainingToNextPoll = Math.max(2000, CHART_POLL_INTERVAL_MS - ageMs);
+      scheduleNextPoll(remainingToNextPoll);
+    } else {
+      // Clear previous instrument's candles to avoid visual leakage while loading new selection
+      lastCandlesRef.current = [];
+      if (seriesRef.current) {
+        seriesRef.current.setData([]);
+      }
+      setLegend(null);
+
+      void (async () => {
+        const nextDelay = await fetchCandles(false);
+        if (!cancelled && !isDocumentHidden()) {
+          scheduleNextPoll(nextDelay);
+        }
+      })();
     }
-    setLegend(null);
 
-    // Initial fetch for the newly selected instrument / timeframe
-    fetchCandles(false);
-
-    // 15-second recurring polling for the active selection
-    pollTimerRef.current = setInterval(() => {
-      fetchCandles(true);
-    }, CHART_POLL_INTERVAL_MS);
+    const unsubscribeVisibility = subscribeVisibilityChange((isVisible) => {
+      if (!isVisible) {
+        clearPollTimer();
+        return;
+      }
+      if (cancelled) {
+        return;
+      }
+      const cooldownRemaining = rateLimitCooldowns.getRemainingMs(CHART_COOLDOWN_KEY);
+      if (cooldownRemaining > 0) {
+        scheduleNextPoll(cooldownRemaining + VISIBILITY_RESUME_CHART_STAGGER_MS);
+        return;
+      }
+      const elapsed = Date.now() - lastFetchedAtRef.current;
+      if (elapsed >= CHART_POLL_INTERVAL_MS) {
+        scheduleNextPoll(VISIBILITY_RESUME_CHART_STAGGER_MS);
+      } else {
+        scheduleNextPoll(
+          Math.max(
+            VISIBILITY_RESUME_CHART_STAGGER_MS,
+            CHART_POLL_INTERVAL_MS - elapsed
+          )
+        );
+      }
+    });
 
     return () => {
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
+      cancelled = true;
+      clearPollTimer();
+      unsubscribeVisibility();
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
       }
+      if (pollAbortControllerRef.current) {
+        pollAbortControllerRef.current.abort();
+        pollAbortControllerRef.current = null;
+      }
+      isInitialLoadingRef.current = false;
+      isPollingRef.current = false;
     };
-  }, [currentRequestKey, isAuthenticated, fetchCandles]);
+  }, [currentRequestKey, sessionCacheKey, isAuthenticated, fetchCandles, clearPollTimer, interval, isIndex]);
 
   const handleFitContent = () => {
     chartRef.current?.timeScale().fitContent();
+  };
+
+  const handleManualRetry = () => {
+    if (retryCooldownSec > 0 || rateLimitCooldowns.isBlocked(CHART_COOLDOWN_KEY)) {
+      return;
+    }
+    void fetchCandles(false);
   };
 
   return (
@@ -618,7 +884,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         {loading && (
           <div className="chart-status-overlay loading-overlay" data-testid="chart-loading">
             <div className="spinner-ring" />
-            <p>Loading {instrument.symbol} {interval} simulated candles...</p>
+            <p>Loading {instrumentSymbol} {interval} simulated candles...</p>
           </div>
         )}
 
@@ -641,10 +907,11 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
             <button
               type="button"
               className="btn-chart-retry"
-              onClick={() => fetchCandles(false)}
+              onClick={handleManualRetry}
+              disabled={retryCooldownSec > 0}
             >
               <Refresh sx={{ fontSize: 16, mr: 0.5, verticalAlign: "middle" }} />
-              Retry
+              {retryCooldownSec > 0 ? `Retry in ${retryCooldownSec}s` : "Retry"}
             </button>
           </div>
         )}

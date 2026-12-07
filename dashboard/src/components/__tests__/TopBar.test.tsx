@@ -160,9 +160,12 @@ describe("TopBar Component", () => {
     expect(screen.queryByText("Dev Token")).not.toBeInTheDocument();
     expect(screen.queryByText("Developer Session Token")).not.toBeInTheDocument();
 
-    // Open user menu -> My Profile
+    // Open user menu -> verify My Profile, Public Website link, and Logout
     fireEvent.click(screen.getByTestId("user-profile-indicator"));
     expect(screen.getByTestId("user-menu-dropdown")).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: /Public Website/i })
+    ).toHaveAttribute("href", "http://localhost:3000");
     fireEvent.click(screen.getByRole("menuitem", { name: /My Profile/i }));
 
     // Profile modal opens with editable Full Name and read-only Verified email
@@ -221,5 +224,45 @@ describe("TopBar Component", () => {
 
     expect(logoutSpy).toHaveBeenCalledTimes(1);
     expect(redirectSpy).toHaveBeenCalledWith(getFrontendSignupUrl());
+  });
+
+  test("supports responsive dashboard navigation toggle and Marketwatch sidebar toggle", () => {
+    const toggleWatchlistSpy = jest.fn();
+
+    render(
+      <BrowserRouter>
+        <AuthProvider autoBootstrap={false}>
+          <MarketProvider>
+            <TopBar
+              isWatchlistOpen={false}
+              onToggleWatchlist={toggleWatchlistSpy}
+            />
+          </MarketProvider>
+        </AuthProvider>
+      </BrowserRouter>
+    );
+
+    // Brand logo links cleanly to Dashboard Home
+    expect(screen.getByTitle("NIVORA Dashboard")).toHaveAttribute("href", "/");
+
+    // Marketwatch responsive drawer toggle triggers callback
+    const watchlistBtn = screen.getByRole("button", {
+      name: "Toggle Marketwatch",
+    });
+    expect(watchlistBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(watchlistBtn);
+    expect(toggleWatchlistSpy).toHaveBeenCalledTimes(1);
+
+    // Responsive navigation toggle opens/closes dashboard links menu
+    const navToggle = screen.getByRole("button", {
+      name: "Toggle dashboard navigation",
+    });
+    const navList = screen.getByTestId("dashboard-nav-links");
+    expect(navToggle).toHaveAttribute("aria-expanded", "false");
+    expect(navList).not.toHaveClass("mobile-open");
+
+    fireEvent.click(navToggle);
+    expect(navToggle).toHaveAttribute("aria-expanded", "true");
+    expect(navList).toHaveClass("mobile-open");
   });
 });

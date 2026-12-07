@@ -1,0 +1,82 @@
+/* ==========================================================================
+   NIVORA Shared Design System Tokens — Public Frontend
+   Synchronized with the NIVORA Trading Dashboard palette, typography scale,
+   spacing, radii, and elevation conventions.
+   ========================================================================== */
+
+:root {
+  /* Brand & Semantic Palette */
+  --nivora-primary: #2563eb;
+  --nivora-primary-hover: #1d4ed8;
+  --nivora-primary-light: #eff6ff;
+  --nivora-primary-border: #bfdbfe;
+  --nivora-secondary: #0f172a;
+  --nivora-accent: #0ea5e9;
+
+  --nivora-success: #10b981;
+  --nivora-success-dark: #065f46;
+  --nivora-success-light: #ecfdf5;
+  --nivora-danger: #ef4444;
+  --nivora-danger-dark: #b91c1c;
+  --nivora-danger-light: #fef2f2;
+  --nivora-warning: #f59e0b;
+  --nivora-warning-light: #fffbeb;
+
+  /* Neutrals */
+  --nivora-bg: #ffffff;
+  --nivora-bg-subtle: #f8fafc;
+  --nivora-bg-muted: #f1f5f9;
+  --nivora-border: #e2e8f0;
+  --nivora-border-strong: #cbd5e1;
+
+  --nivora-text-primary: #0f172a;
+  --nivora-text-secondary: #475569;
+  --nivora-text-muted: #64748b;
+
+  /* Typography Scale */
+  --nivora-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --nivora-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --text-page-title: clamp(2rem, 3.5vw, 2.75rem);
+  --text-section-title: clamp(1.5rem, 2.5vw, 2.05rem);
+  --text-card-title: 1.125rem;
+  --text-lead: 1.08rem;
+  --text-body: 0.96rem;
+  --text-secondary: 0.88rem;
+  --text-label: 0.84rem;
+  --text-helper: 0.78rem;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* Spacing & Layout */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 72px;
+
+  --container-max: 1140px;
+  --navbar-height: 68px;
+
+  /* Radii, Shadows & Control Heights */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 4px 12px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 12px 28px rgba(15, 23, 42, 0.08);
+
+  --btn-height-md: 44px;
+  --btn-height-lg: 48px;
+  --input-height: 48px;
+  --card-padding: 24px;
+}

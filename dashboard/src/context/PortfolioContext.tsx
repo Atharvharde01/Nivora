@@ -21,7 +21,16 @@ import {
   PortfolioSummaryDto,
   PracticeAccountSummaryDto,
 } from "../api/types";
+import {
+  computeBackoffDelayMs,
+  extractHttpRetryInfo,
+  isAbortError,
+  rateLimitCooldowns,
+} from "../utils/requestControl";
 import { useAuth } from "./AuthContext";
+
+const PORTFOLIO_COOLDOWN_KEY = "portfolio:summary";
+const ACCOUNT_COOLDOWN_KEY = "account:active";
 
 export interface PortfolioContextType {
   // Live Portfolio Data (Summary & Active Positions)
@@ -183,6 +192,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({
       return;
     }
 
+    if (rateLimitCooldowns.isBlocked(PORTFOLIO_COOLDOWN_KEY)) {
+      return;
+    }
+
     const requestId = ++portfolioRequestIdRef.current;
 
     if (isMountedRef.current) {
@@ -204,6 +217,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (res.success && res.data) {
+        rateLimitCooldowns.clear(PORTFOLIO_COOLDOWN_KEY);
         setPortfolioState({ data: res.data, sessionGen });
         setPortfolioErrorState({ error: null, sessionGen });
       } else {
@@ -217,14 +231,24 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     } catch (err: unknown) {
       if (
+        isAbortError(err) ||
         !isMountedRef.current ||
         authSessionGenRef.current !== sessionGen ||
         portfolioRequestIdRef.current !== requestId
       ) {
         return;
       }
+      const retryInfo = extractHttpRetryInfo(err, "Failed to load portfolio.");
+      if (retryInfo.isRateLimited) {
+        const delayMs = computeBackoffDelayMs(1, {
+          retryAfterMs: retryInfo.retryAfterMs,
+          baseDelayMs: 5000,
+          maxDelayMs: 60000,
+        });
+        rateLimitCooldowns.setCooldown(PORTFOLIO_COOLDOWN_KEY, delayMs);
+      }
       setPortfolioErrorState({
-        error: err instanceof Error ? err.message : "Failed to load portfolio.",
+        error: retryInfo.message,
         sessionGen,
       });
     } finally {
@@ -249,6 +273,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({
       return;
     }
 
+    if (rateLimitCooldowns.isBlocked(ACCOUNT_COOLDOWN_KEY)) {
+      return;
+    }
+
     const requestId = ++accountRequestIdRef.current;
 
     if (isMountedRef.current) {
@@ -270,6 +298,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (res.success && res.data?.account) {
+        rateLimitCooldowns.clear(ACCOUNT_COOLDOWN_KEY);
         setAccountState({ data: res.data.account, sessionGen });
         setAccountErrorState({ error: null, sessionGen });
       } else {
@@ -283,14 +312,27 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     } catch (err: unknown) {
       if (
+        isAbortError(err) ||
         !isMountedRef.current ||
         authSessionGenRef.current !== sessionGen ||
         accountRequestIdRef.current !== requestId
       ) {
         return;
       }
+      const retryInfo = extractHttpRetryInfo(
+        err,
+        "Failed to load practice account."
+      );
+      if (retryInfo.isRateLimited) {
+        const delayMs = computeBackoffDelayMs(1, {
+          retryAfterMs: retryInfo.retryAfterMs,
+          baseDelayMs: 5000,
+          maxDelayMs: 60000,
+        });
+        rateLimitCooldowns.setCooldown(ACCOUNT_COOLDOWN_KEY, delayMs);
+      }
       setAccountErrorState({
-        error: err instanceof Error ? err.message : "Failed to load practice account.",
+        error: retryInfo.message,
         sessionGen,
       });
     } finally {
