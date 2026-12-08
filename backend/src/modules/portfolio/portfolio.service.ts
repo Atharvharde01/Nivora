@@ -140,18 +140,38 @@ export class PortfolioService {
       }
     }
 
-    // Retrieve quotes for all active holdings concurrently
-    const quoteSnapshots = await Promise.all(
-      activeHoldings.map((holding) =>
-        this.quoteService.getQuoteByInstrumentId(holding.instrumentId, {
+    // Retrieve quotes for all active holdings in a single batched query (eliminates N+1 lookups)
+    let quoteSnapshots;
+    if (
+      activeHoldings.length > 0 &&
+      typeof this.quoteService.getQuotesByInstrumentIds === "function"
+    ) {
+      const quoteMap = await this.quoteService.getQuotesByInstrumentIds(
+        activeHoldings.map((holding) => holding.instrumentId),
+        {
           now: options.now,
           maxQuoteAgeMs: options.maxQuoteAgeMs,
           requireFresh: false,
           requireTradable: false,
           session: options.session,
-        })
-      )
-    );
+        }
+      );
+      quoteSnapshots = activeHoldings.map(
+        (holding) => quoteMap.get(holding.instrumentId.toString())!
+      );
+    } else {
+      quoteSnapshots = await Promise.all(
+        activeHoldings.map((holding) =>
+          this.quoteService.getQuoteByInstrumentId(holding.instrumentId, {
+            now: options.now,
+            maxQuoteAgeMs: options.maxQuoteAgeMs,
+            requireFresh: false,
+            requireTradable: false,
+            session: options.session,
+          })
+        )
+      );
+    }
 
     const positions: PortfolioPositionView[] = [];
 

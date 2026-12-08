@@ -183,7 +183,15 @@ export class MarketDataController {
     try {
       const { symbol } = req.params;
       const queryOptions = parseCandleQueryFromRequest(req);
-      const cacheKey = `idx-candles:${(symbol ?? "").trim().toUpperCase()}|${queryOptions.interval ?? ""}|${queryOptions.from?.toISOString() ?? ""}|${queryOptions.to?.toISOString() ?? ""}|${queryOptions.limit ?? ""}`;
+      const fromKey =
+        queryOptions.from && !Number.isNaN(queryOptions.from.getTime())
+          ? queryOptions.from.toISOString()
+          : "";
+      const toKey =
+        queryOptions.to && !Number.isNaN(queryOptions.to.getTime())
+          ? queryOptions.to.toISOString()
+          : "";
+      const cacheKey = `idx-candles:${(symbol ?? "").trim().toUpperCase()}|${queryOptions.interval ?? ""}|${fromKey}|${toKey}|${queryOptions.limit ?? ""}`;
       const cached = this.candlesCache.get(cacheKey);
       if (cached !== undefined) {
         res.setHeader("Cache-Control", "private, max-age=3");
@@ -232,7 +240,15 @@ export class MarketDataController {
     try {
       const { instrumentId } = req.params;
       const queryOptions = parseCandleQueryFromRequest(req);
-      const cacheKey = `eq-candles:${(instrumentId ?? "").trim()}|${queryOptions.interval ?? ""}|${queryOptions.from?.toISOString() ?? ""}|${queryOptions.to?.toISOString() ?? ""}|${queryOptions.limit ?? ""}`;
+      const fromKey =
+        queryOptions.from && !Number.isNaN(queryOptions.from.getTime())
+          ? queryOptions.from.toISOString()
+          : "";
+      const toKey =
+        queryOptions.to && !Number.isNaN(queryOptions.to.getTime())
+          ? queryOptions.to.toISOString()
+          : "";
+      const cacheKey = `eq-candles:${(instrumentId ?? "").trim()}|${queryOptions.interval ?? ""}|${fromKey}|${toKey}|${queryOptions.limit ?? ""}`;
       const cached = this.candlesCache.get(cacheKey);
       if (cached !== undefined) {
         res.setHeader("Cache-Control", "private, max-age=3");

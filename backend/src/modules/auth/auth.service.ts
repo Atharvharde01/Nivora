@@ -603,9 +603,10 @@ export class AuthService {
       });
       await newTokenRecord.save({ session: dbSession });
 
-      // Update session document
-      await SessionModel.updateOne(
-        { _id: sessionDoc._id },
+      // Atomically update session document ONLY while it remains ACTIVE
+      // (prevents concurrent logout / logout-all from being resurrected by a racing refresh)
+      const updatedSession = await SessionModel.findOneAndUpdate(
+        { _id: sessionDoc._id, status: "ACTIVE" },
         {
           $set: {
             previousRefreshTokenHash: tokenRecord.tokenHash,
@@ -617,8 +618,16 @@ export class AuthService {
             userAgent: userAgent || sessionDoc.userAgent,
           },
         },
-        { session: dbSession }
+        { session: dbSession, new: true }
       );
+
+      if (!updatedSession) {
+        throw new AuthError(
+          "SESSION_REVOKED",
+          "Session is no longer active.",
+          401
+        );
+      }
     });
 
     // 5. Generate fresh 15-minute access JWT
@@ -722,6 +731,7 @@ export class AuthService {
     const sessions = await SessionModel.find({ userId })
       .select("+ipAddress +userAgent -currentRefreshTokenHash -previousRefreshTokenHash")
       .sort({ lastActiveAt: -1 })
+      .limit(50)
       .lean();
 
     return sessions.map((s) => ({

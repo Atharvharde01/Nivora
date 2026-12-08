@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { Types } from "mongoose";
 import { parseMarketQueryDate } from "../../modules/market-candles/market-candle.utils";
+import { LEDGER_ENTRY_TYPES } from "../../modules/ledger/ledger.types";
 import {
   DISPLAY_NAME_MAX_LENGTH,
   isValidDisplayName,
   sanitizeDisplayName,
 } from "../../modules/users/user.schema";
+import { MAX_PAGINATION_PAGE } from "./validation.middleware";
 
 export const OBJECT_ID_HEX_REGEX = /^[0-9a-fA-F]{24}$/;
 export const IDEMPOTENCY_KEY_REGEX = /^[a-zA-Z0-9_\-:.]{8,128}$/;
@@ -108,7 +110,7 @@ export const paginationQuerySchema = z.object({
       return Number.isSafeInteger(num) ? num : NaN;
     }
     return val;
-  }, z.number().int("Page must be an integer.").min(1, "Page must be greater than or equal to 1.").default(1)),
+  }, z.number().int("Page must be an integer.").min(1, "Page must be greater than or equal to 1.").max(MAX_PAGINATION_PAGE, `Page cannot exceed ${MAX_PAGINATION_PAGE}.`).default(1)),
   limit: z.preprocess((val) => {
     if (val === undefined || val === null || val === "") return 20;
     if (typeof val === "string") {
@@ -311,7 +313,11 @@ export const accountIdParamsSchema = z.object({
 
 export const listLedgerQuerySchema = z
   .object({
-    entryType: z.string().optional(),
+    entryType: z
+      .enum(LEDGER_ENTRY_TYPES, {
+        message: `entryType must be one of: ${LEDGER_ENTRY_TYPES.join(", ")}.`,
+      })
+      .optional(),
     direction: z.enum(["CREDIT", "DEBIT"] as const).optional(),
     from: z
       .string()

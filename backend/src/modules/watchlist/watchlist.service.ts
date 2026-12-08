@@ -1,6 +1,10 @@
 import { ClientSession, Types } from "mongoose";
 import { InstrumentModel } from "../instruments/instrument.model";
-import { InstrumentQuoteService } from "../instruments/instrument-quote.service";
+import {
+  InstrumentQuoteService,
+  validateInstrumentQuoteRecord,
+} from "../instruments/instrument-quote.service";
+import { PersistedInstrumentQuoteRecord } from "../instruments/instrument-quote.types";
 import { executeMongoTransaction } from "../practice-accounts/account.service";
 import { TransactionRunner } from "../practice-accounts/account.service.types";
 import { WatchlistItemModel } from "./watchlist.model";
@@ -40,23 +44,13 @@ function resolveObjectId(
 
 export class WatchlistService {
   private readonly runInTransaction: TransactionRunner;
-  private readonly quoteService: {
-    getQuoteByInstrumentId(
-      instrumentId: Types.ObjectId | string,
-      options?: { session?: ClientSession; requireFresh?: boolean; requireTradable?: boolean }
-    ): Promise<{
-      lastPricePaise: number;
-      bidPricePaise: number;
-      askPricePaise: number;
-      previousClosePaise: number;
-      priceUpdatedAt: Date;
-      isStale: boolean;
-    }>;
-  };
+  private readonly usesCustomQuoteService: boolean;
+  private readonly quoteService: NonNullable<WatchlistServiceOptions["quoteService"]>;
 
   constructor(options: WatchlistServiceOptions = {}) {
     this.runInTransaction =
       options.runInTransaction ?? executeMongoTransaction;
+    this.usesCustomQuoteService = Boolean(options.quoteService);
     this.quoteService =
       options.quoteService ?? new InstrumentQuoteService();
   }
@@ -91,13 +85,44 @@ export class WatchlistService {
       instruments.map((inst) => [inst._id.toString(), inst])
     );
 
-    const quotes = await Promise.all(
-      items.map(async (item) => {
+    let quotes: Array<WatchlistQuoteView | null>;
+
+    if (!this.usesCustomQuoteService) {
+      // Reuse the single batched $in instrument query — zero N+1 round-trips
+      const now = new Date();
+      quotes = items.map((item) => {
+        const inst = instrumentMap.get(item.instrumentId.toString());
+        if (!inst) {
+          return null;
+        }
         try {
-          const quote = await this.quoteService.getQuoteByInstrumentId(
-            item.instrumentId,
-            { requireFresh: false, requireTradable: false }
+          const validated = validateInstrumentQuoteRecord(
+            inst as unknown as PersistedInstrumentQuoteRecord,
+            { now, requireFresh: false, requireTradable: false }
           );
+          return {
+            lastPricePaise: validated.lastPricePaise,
+            bidPricePaise: validated.bidPricePaise,
+            askPricePaise: validated.askPricePaise,
+            previousClosePaise: validated.previousClosePaise,
+            priceUpdatedAt: validated.priceUpdatedAt,
+            isStale: validated.isStale,
+          } satisfies WatchlistQuoteView;
+        } catch {
+          return null;
+        }
+      });
+    } else if (typeof this.quoteService.getQuotesByInstrumentIds === "function") {
+      try {
+        const quoteMap = await this.quoteService.getQuotesByInstrumentIds(
+          items.map((item) => item.instrumentId),
+          { requireFresh: false, requireTradable: false }
+        );
+        quotes = items.map((item) => {
+          const quote = quoteMap.get(item.instrumentId.toString());
+          if (!quote) {
+            return null;
+          }
           return {
             lastPricePaise: quote.lastPricePaise,
             bidPricePaise: quote.bidPricePaise,
@@ -106,11 +131,51 @@ export class WatchlistService {
             priceUpdatedAt: quote.priceUpdatedAt,
             isStale: quote.isStale,
           } satisfies WatchlistQuoteView;
-        } catch {
-          return null;
-        }
-      })
-    );
+        });
+      } catch {
+        quotes = await Promise.all(
+          items.map(async (item) => {
+            try {
+              const quote = await this.quoteService.getQuoteByInstrumentId(
+                item.instrumentId,
+                { requireFresh: false, requireTradable: false }
+              );
+              return {
+                lastPricePaise: quote.lastPricePaise,
+                bidPricePaise: quote.bidPricePaise,
+                askPricePaise: quote.askPricePaise,
+                previousClosePaise: quote.previousClosePaise,
+                priceUpdatedAt: quote.priceUpdatedAt,
+                isStale: quote.isStale,
+              } satisfies WatchlistQuoteView;
+            } catch {
+              return null;
+            }
+          })
+        );
+      }
+    } else {
+      quotes = await Promise.all(
+        items.map(async (item) => {
+          try {
+            const quote = await this.quoteService.getQuoteByInstrumentId(
+              item.instrumentId,
+              { requireFresh: false, requireTradable: false }
+            );
+            return {
+              lastPricePaise: quote.lastPricePaise,
+              bidPricePaise: quote.bidPricePaise,
+              askPricePaise: quote.askPricePaise,
+              previousClosePaise: quote.previousClosePaise,
+              priceUpdatedAt: quote.priceUpdatedAt,
+              isStale: quote.isStale,
+            } satisfies WatchlistQuoteView;
+          } catch {
+            return null;
+          }
+        })
+      );
+    }
 
     return items.map((item, index) => {
       const inst = instrumentMap.get(item.instrumentId.toString());

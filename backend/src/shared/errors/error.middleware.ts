@@ -207,7 +207,9 @@ export function centralErrorHandler(isProduction: boolean) {
         status: 400,
         error: {
           code: "VALIDATION_ERROR",
-          message: (err as Error).message,
+          message: isProduction
+            ? "Request validation failed."
+            : (err as Error).message,
           details,
           ...(req.id ? { requestId: req.id } : {}),
         },
@@ -272,6 +274,7 @@ export function centralErrorHandler(isProduction: boolean) {
       success: false,
       status: 500,
       error: isProduction ? "Internal Server Error" : rawMessage,
+      ...(req.id ? { requestId: req.id } : {}),
     });
   };
 }

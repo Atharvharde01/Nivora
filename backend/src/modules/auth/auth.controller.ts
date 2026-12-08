@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { Request, Response, NextFunction } from "express";
 import { OtpService } from "./otp.service";
 import { AuthService } from "./auth.service";
@@ -9,6 +10,7 @@ import {
   extractRefreshTokenFromRequest,
   setAuthCookies,
 } from "./cookie.utils";
+import { logError } from "../../shared/security/logger";
 
 export interface AuthControllerDependencies {
   otpService: OtpService;
@@ -31,17 +33,24 @@ export class AuthController {
   }
 
   /**
-   * Helper to safely extract client IP
+   * Helper to safely extract client IP strictly honoring Express `trust proxy`.
+   * Never manually trusts arbitrary client-supplied X-Forwarded-For headers.
    */
   private getClientIp(req: Request): string {
-    const forwarded = req.headers["x-forwarded-for"];
-    if (typeof forwarded === "string" && forwarded.trim()) {
-      const first = forwarded.split(",")[0]?.trim();
-      if (first) {
-        return first;
-      }
+    const rawIp = req.ip || req.socket?.remoteAddress || "127.0.0.1";
+    const normalized = rawIp.startsWith("::ffff:") ? rawIp.slice(7) : rawIp;
+    if (isIP(normalized) !== 0) {
+      return normalized;
     }
-    return req.ip || "127.0.0.1";
+    return "127.0.0.1";
+  }
+
+  /**
+   * Prevents browsers and intermediate proxies from caching sensitive auth payloads.
+   */
+  private setNoStoreHeaders(res: Response): void {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
   }
 
   /**
@@ -67,9 +76,10 @@ export class AuthController {
 
       const clientIp = this.getClientIp(req);
       const result = await this.otpService.requestOtp(email, clientIp);
+      this.setNoStoreHeaders(res);
       res.status(200).json(result);
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -116,6 +126,7 @@ export class AuthController {
       );
 
       // Return user, session, and 15m access token in JSON (raw refresh token is in cookie)
+      this.setNoStoreHeaders(res);
       res.status(200).json({
         success: true,
         isNewUser: loginResult.isNewUser,
@@ -124,7 +135,7 @@ export class AuthController {
         accessToken: loginResult.accessToken,
       });
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -180,6 +191,7 @@ export class AuthController {
         this.cookieConfig
       );
 
+      this.setNoStoreHeaders(res);
       res.status(200).json({
         success: true,
         accessToken: rotationResult.accessToken,
@@ -195,7 +207,7 @@ export class AuthController {
       ) {
         clearAuthCookies(res, this.cookieConfig);
       }
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -231,13 +243,14 @@ export class AuthController {
       });
 
       clearAuthCookies(res, this.cookieConfig);
+      this.setNoStoreHeaders(res);
 
       res.status(200).json({
         success: true,
         message: "Logged out successfully.",
       });
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -259,18 +272,22 @@ export class AuthController {
         throw new AuthError("UNAUTHORIZED", "Authentication required.", 401);
       }
 
+      if (this.allowedOrigins.length > 0) {
+        validateRequestOrigin(req, this.allowedOrigins);
+      }
       validateCsrfProtection(req);
 
       await this.authService.logoutAllSessions(req.user._id);
 
       clearAuthCookies(res, this.cookieConfig);
+      this.setNoStoreHeaders(res);
 
       res.status(200).json({
         success: true,
         message: "All sessions logged out successfully.",
       });
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -293,6 +310,7 @@ export class AuthController {
       return;
     }
 
+    this.setNoStoreHeaders(res);
     res.status(200).json({
       success: true,
       user: {
@@ -344,12 +362,13 @@ export class AuthController {
         isCurrent: req.session ? s.id === req.session._id.toString() : false,
       }));
 
+      this.setNoStoreHeaders(res);
       res.status(200).json({
         success: true,
         sessions: mapped,
       });
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -384,16 +403,18 @@ export class AuthController {
         clearAuthCookies(res, this.cookieConfig);
       }
 
+      this.setNoStoreHeaders(res);
       res.status(200).json({
         success: true,
         message: "Session revoked successfully.",
       });
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
-  private handleError(err: unknown, res: Response): void {
+  private handleError(err: unknown, req: Request, res: Response): void {
+    this.setNoStoreHeaders(res);
     if (err instanceof AuthError) {
       res.status(err.statusCode).json({
         success: false,
@@ -401,17 +422,19 @@ export class AuthController {
           code: err.code,
           message: err.message,
           ...(err.details ? { details: err.details } : {}),
+          ...(req.id ? { requestId: req.id } : {}),
         },
       });
       return;
     }
 
-    console.error("[AUTH] Unexpected error:", err);
+    logError("[AUTH] Unexpected error", err, req);
     res.status(500).json({
       success: false,
       error: {
         code: "INTERNAL_ERROR",
         message: "An unexpected error occurred.",
+        ...(req.id ? { requestId: req.id } : {}),
       },
     });
   }

@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { FilterQuery, Types } from "mongoose";
+import { parsePaginationParams } from "../../shared/validation/validation.middleware";
 import { InstrumentModel } from "./instrument.model";
 import { InstrumentQuoteService } from "./instrument-quote.service";
 import { InstrumentQuoteError } from "./instrument-quote.types";
@@ -61,18 +62,10 @@ export class InstrumentController {
 
       const isTradableRaw = req.query.isTradable;
 
-      const pageRaw = req.query.page;
-      const parsedPage =
-        typeof pageRaw === "string" ? parseInt(pageRaw, 10) : 1;
-      const page = Number.isSafeInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
-
-      const limitRaw = req.query.limit;
-      const parsedLimit =
-        typeof limitRaw === "string" ? parseInt(limitRaw, 10) : 20;
-      const limit =
-        Number.isSafeInteger(parsedLimit) && parsedLimit >= 1
-          ? Math.min(100, parsedLimit)
-          : 20;
+      const { page, limit, skip } = parsePaginationParams(
+        req.query.page,
+        req.query.limit
+      );
 
       const filter: FilterQuery<IInstrument> = {};
 
@@ -87,11 +80,10 @@ export class InstrumentController {
       }
 
       if (isTradableRaw !== undefined) {
+        const normalizedTradable = String(isTradableRaw).trim().toLowerCase();
         filter.isTradable =
-          isTradableRaw === "true" || isTradableRaw === "1";
+          normalizedTradable === "true" || normalizedTradable === "1";
       }
-
-      const skip = (page - 1) * limit;
 
       const [items, total] = await Promise.all([
         InstrumentModel.find(filter)

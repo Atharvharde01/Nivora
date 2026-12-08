@@ -94,6 +94,26 @@ export class MongooseInstrumentQuoteRepository
     const doc = await query.lean<PersistedInstrumentQuoteRecord>().exec();
     return doc ?? null;
   }
+
+  public async findByIds(
+    instrumentIds: readonly Types.ObjectId[],
+    options?: { session?: ClientSession }
+  ): Promise<PersistedInstrumentQuoteRecord[]> {
+    if (instrumentIds.length === 0) {
+      return [];
+    }
+    const query = InstrumentModel.find({
+      _id: { $in: instrumentIds },
+    }).select(
+      "_id symbol exchange isTradable lastPricePaise bidPricePaise askPricePaise previousClosePaise priceUpdatedAt"
+    );
+
+    if (options?.session) {
+      query.session(options.session);
+    }
+
+    return await query.lean<PersistedInstrumentQuoteRecord[]>().exec();
+  }
 }
 
 /**
@@ -303,6 +323,82 @@ export class InstrumentQuoteService {
       requireTradable: options.requireTradable,
       requireFresh: options.requireFresh,
     });
+  }
+
+  /**
+   * Batch-retrieves and validates simulated quote snapshots for multiple instrument IDs
+   * in a single MongoDB `$in` query, eliminating N+1 lookup patterns in portfolio and watchlist views.
+   */
+  public async getQuotesByInstrumentIds(
+    instrumentIds: ReadonlyArray<Types.ObjectId | string>,
+    options: GetInstrumentQuoteOptions = {}
+  ): Promise<Map<string, InstrumentQuoteSnapshot>> {
+    const results = new Map<string, InstrumentQuoteSnapshot>();
+    if (instrumentIds.length === 0) {
+      return results;
+    }
+
+    const uniqueIds: Types.ObjectId[] = [];
+    const seen = new Set<string>();
+    for (const rawId of instrumentIds) {
+      const resolved = resolveObjectId(rawId);
+      const key = resolved.toString();
+      if (!seen.has(key)) {
+        seen.add(key);
+        uniqueIds.push(resolved);
+      }
+    }
+
+    const now = options.now ?? this.nowProvider();
+    const maxQuoteAgeMs = options.maxQuoteAgeMs ?? this.defaultMaxQuoteAgeMs;
+    const maxFutureSkewMs =
+      options.maxFutureSkewMs ?? this.defaultMaxFutureSkewMs;
+
+    if (typeof this.repository.findByIds === "function") {
+      const records = await this.repository.findByIds(uniqueIds, {
+        session: options.session,
+      });
+      const recordById = new Map(
+        records.map((rec) => [rec._id.toString(), rec])
+      );
+
+      for (const id of uniqueIds) {
+        const key = id.toString();
+        const record = recordById.get(key);
+        if (!record) {
+          throw new InstrumentQuoteError(
+            "INSTRUMENT_NOT_FOUND",
+            `Instrument ${key} was not found.`
+          );
+        }
+        results.set(
+          key,
+          validateInstrumentQuoteRecord(record, {
+            now,
+            maxQuoteAgeMs,
+            maxFutureSkewMs,
+            requireTradable: options.requireTradable,
+            requireFresh: options.requireFresh,
+          })
+        );
+      }
+      return results;
+    }
+
+    const snapshots = await Promise.all(
+      uniqueIds.map((id) =>
+        this.getQuoteByInstrumentId(id, {
+          ...options,
+          now,
+          maxQuoteAgeMs,
+          maxFutureSkewMs,
+        })
+      )
+    );
+    for (const snapshot of snapshots) {
+      results.set(snapshot.instrumentId.toString(), snapshot);
+    }
+    return results;
   }
 
   /**

@@ -78,5 +78,21 @@ export interface WatchlistServiceOptions {
       priceUpdatedAt: Date;
       isStale: boolean;
     }>;
+    getQuotesByInstrumentIds?(
+      instrumentIds: ReadonlyArray<Types.ObjectId | string>,
+      options?: { session?: ClientSession; requireFresh?: boolean; requireTradable?: boolean }
+    ): Promise<
+      Map<
+        string,
+        {
+          lastPricePaise: number;
+          bidPricePaise: number;
+          askPricePaise: number;
+          previousClosePaise: number;
+          priceUpdatedAt: Date;
+          isStale: boolean;
+        }
+      >
+    >;
   };
 }

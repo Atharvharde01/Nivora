@@ -113,10 +113,26 @@ export function createAuthMiddleware(jwtService: JwtService) {
         );
       }
 
-      // 5. Retrieve User by decoded 'sub'
+      // 5. Retrieve User by decoded 'sub' and enforce session-to-user binding
+      if (session.userId.toString() !== decoded.sub) {
+        throw new AuthError(
+          "UNAUTHORIZED",
+          "Session does not belong to the authenticated token subject.",
+          401
+        );
+      }
+
       const user = await UserModel.findById(decoded.sub);
       if (!user) {
         throw new AuthError("USER_NOT_FOUND", "User does not exist.", 404);
+      }
+
+      if (session.userId.toString() !== user._id.toString()) {
+        throw new AuthError(
+          "UNAUTHORIZED",
+          "Session ownership verification failed.",
+          401
+        );
       }
 
       if (user.status !== "ACTIVE") {

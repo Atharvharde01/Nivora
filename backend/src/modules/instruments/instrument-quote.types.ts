@@ -102,6 +102,11 @@ export interface InstrumentQuoteLookupPort {
     instrumentId: Types.ObjectId,
     options?: { session?: ClientSession }
   ): Promise<PersistedInstrumentQuoteRecord | null>;
+
+  findByIds?(
+    instrumentIds: readonly Types.ObjectId[],
+    options?: { session?: ClientSession }
+  ): Promise<PersistedInstrumentQuoteRecord[]>;
 }
 
 export interface InstrumentQuoteServiceOptions {

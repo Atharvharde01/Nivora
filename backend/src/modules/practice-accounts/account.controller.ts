@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { FilterQuery, Types } from "mongoose";
+import { parsePaginationParams } from "../../shared/validation/validation.middleware";
 import { PracticeAccountModel } from "./account.model";
 import { PracticeAccountService } from "./account.service";
 import { PracticeAccountError } from "./account.service.types";
@@ -85,20 +86,7 @@ export class AccountController {
       }
 
       const { page: rawPage, limit: rawLimit } = req.query;
-
-      const parsedPage =
-        typeof rawPage === "string" ? parseInt(rawPage, 10) : 1;
-      const page =
-        Number.isSafeInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
-
-      const parsedLimit =
-        typeof rawLimit === "string" ? parseInt(rawLimit, 10) : 20;
-      const limit =
-        Number.isSafeInteger(parsedLimit) && parsedLimit >= 1
-          ? Math.min(100, parsedLimit)
-          : 20;
-
-      const skip = (page - 1) * limit;
+      const { page, limit, skip } = parsePaginationParams(rawPage, rawLimit);
       const filter: FilterQuery<IPracticeAccount> = { userId };
 
       const [items, total] = await Promise.all([
@@ -328,19 +316,7 @@ export class AccountController {
         }
       }
 
-      const parsedPage =
-        typeof rawPage === "string" ? parseInt(rawPage, 10) : 1;
-      const page =
-        Number.isSafeInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
-
-      const parsedLimit =
-        typeof rawLimit === "string" ? parseInt(rawLimit, 10) : 20;
-      const limit =
-        Number.isSafeInteger(parsedLimit) && parsedLimit >= 1
-          ? Math.min(100, parsedLimit)
-          : 20;
-
-      const skip = (page - 1) * limit;
+      const { page, limit, skip } = parsePaginationParams(rawPage, rawLimit);
 
       const [items, total] = await Promise.all([
         LedgerEntryModel.find(filter)
@@ -451,9 +427,10 @@ export class AccountController {
       }).lean();
 
       if (existingLedger && existingLedger.entryType === "INITIAL_FUNDING") {
-        const existingAccount = await PracticeAccountModel.findById(
-          existingLedger.practiceAccountId
-        ).lean();
+        const existingAccount = await PracticeAccountModel.findOne({
+          _id: existingLedger.practiceAccountId,
+          userId,
+        }).lean();
 
         if (existingAccount) {
           res.status(200).json({

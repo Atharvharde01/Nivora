@@ -6,6 +6,7 @@ import {
   escapeRegex,
   hasNoSqlInjectionKeys,
   noSqlSanitizer,
+  parsePaginationParams,
   validateRequest,
 } from "./validation.middleware";
 import {
@@ -13,6 +14,7 @@ import {
   dateRangeQuerySchema,
   emailSchema,
   idempotencyKeyHeaderObjectSchema,
+  listLedgerQuerySchema,
   objectIdSchema,
   paginationQuerySchema,
   quantitySchema,
@@ -77,8 +79,22 @@ describe("Task 29 — Centralized Request Validation (Unit)", () => {
 
       assert.throws(() => paginationQuerySchema.parse({ page: "0" }));
       assert.throws(() => paginationQuerySchema.parse({ page: "-1" }));
+      assert.throws(() => paginationQuerySchema.parse({ page: "10001" }));
       assert.throws(() => paginationQuerySchema.parse({ limit: "150" }));
       assert.throws(() => paginationQuerySchema.parse({ page: "1.5" }));
+
+      // Verify shared parsePaginationParams handles BOTH Zod-transformed numbers and raw strings
+      assert.deepEqual(parsePaginationParams(2, 5), { page: 2, limit: 5, skip: 5 });
+      assert.deepEqual(parsePaginationParams("3", "10"), { page: 3, limit: 10, skip: 20 });
+      assert.deepEqual(parsePaginationParams(999999, 500), {
+        page: 10_000,
+        limit: 100,
+        skip: 999_900,
+      });
+
+      // Verify ledger entryType enum restriction
+      assert.equal(listLedgerQuerySchema.parse({ entryType: "BUY_EXECUTION" }).entryType, "BUY_EXECUTION");
+      assert.throws(() => listLedgerQuerySchema.parse({ entryType: "MALICIOUS_TYPE" }));
     });
 
     it("validates date ranges and rejects from > to", () => {
@@ -98,11 +114,21 @@ describe("Task 29 — Centralized Request Validation (Unit)", () => {
   });
 
   describe("B. NoSQL Query Injection & Regex Sanitization", () => {
-    it("detects keys starting with $ or containing .", () => {
+    it("detects keys starting with $, containing ., or prototype pollution keys", () => {
       assert.equal(hasNoSqlInjectionKeys({ $gt: 5 }), true);
       assert.equal(hasNoSqlInjectionKeys({ nested: { $where: "1" } }), true);
       assert.equal(hasNoSqlInjectionKeys({ "user.name": "hacker" }), true);
+      assert.equal(
+        hasNoSqlInjectionKeys(JSON.parse('{"__proto__":{"polluted":true}}')),
+        true
+      );
+      assert.equal(
+        hasNoSqlInjectionKeys({ constructor: { prototype: { x: 1 } } }),
+        true
+      );
+      assert.equal(hasNoSqlInjectionKeys({ prototype: { a: 1 } }), true);
       assert.equal(hasNoSqlInjectionKeys({ symbol: "INFY", quantity: 10 }), false);
+      assert.equal(hasNoSqlInjectionKeys(["INFY", "TCS"]), false);
     });
 
     it("rejects prohibited query operators via noSqlSanitizer with 400", () => {

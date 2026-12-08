@@ -41,6 +41,20 @@ export class ShortLivedTtlCache<T> {
     return entry.value;
   }
 
+  /**
+   * Actively removes expired entries so stale items do not occupy capacity or displace fresh keys.
+   */
+  public pruneExpired(nowMs: number = Date.now()): number {
+    let removed = 0;
+    for (const [key, entry] of this.store.entries()) {
+      if (nowMs >= entry.expiresAtMs) {
+        this.store.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   public set(
     key: string,
     value: T,
@@ -54,9 +68,12 @@ export class ShortLivedTtlCache<T> {
     if (this.store.has(key)) {
       this.store.delete(key);
     } else if (this.store.size >= this.maxEntries) {
-      const oldestKey = this.store.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.store.delete(oldestKey);
+      this.pruneExpired(nowMs);
+      if (this.store.size >= this.maxEntries) {
+        const oldestKey = this.store.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.store.delete(oldestKey);
+        }
       }
     }
     this.store.set(key, {

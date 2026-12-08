@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { FilterQuery, Types } from "mongoose";
+import { parsePaginationParams } from "../../shared/validation/validation.middleware";
 import { OrderModel } from "./order.model";
 import { OrderExecutionService } from "./order-execution.service";
 import {
@@ -285,19 +286,7 @@ export class OrderController {
         filter.status = status as OrderStatus;
       }
 
-      const parsedPage =
-        typeof rawPage === "string" ? parseInt(rawPage, 10) : 1;
-      const page =
-        Number.isSafeInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
-
-      const parsedLimit =
-        typeof rawLimit === "string" ? parseInt(rawLimit, 10) : 20;
-      const limit =
-        Number.isSafeInteger(parsedLimit) && parsedLimit >= 1
-          ? Math.min(100, parsedLimit)
-          : 20;
-
-      const skip = (page - 1) * limit;
+      const { page, limit, skip } = parsePaginationParams(rawPage, rawLimit);
 
       const [items, total] = await Promise.all([
         OrderModel.find(filter)
