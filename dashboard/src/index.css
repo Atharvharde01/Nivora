@@ -2001,8 +2001,10 @@ body {
 /* Apps View Grid */
 .apps-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
+  max-width: 960px;
+  align-items: stretch;
 }
 
 .app-card {
@@ -2012,6 +2014,8 @@ body {
   padding: 24px;
   display: flex;
   flex-direction: column;
+  height: 100%;
+  box-sizing: border-box;
 }
 
 .app-card-header {
