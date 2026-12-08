@@ -16,6 +16,8 @@ const Education: React.FC = () => {
               alt="Learn stock market workflows through practice"
               className="nivora-split-img"
               style={{ maxWidth: 360 }}
+              loading="lazy"
+              decoding="async"
             />
           </div>
 

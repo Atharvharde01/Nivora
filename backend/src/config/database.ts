@@ -154,9 +154,9 @@ export function getMongoConnectionOptions(
   return Object.freeze({
     serverSelectionTimeoutMS: 10_000,
     connectTimeoutMS: 10_000,
-    maxPoolSize: 10,
-    minPoolSize: 0,
-    maxIdleTimeMS: 30_000,
+    maxPoolSize: 25,
+    minPoolSize: 2,
+    maxIdleTimeMS: 60_000,
     waitQueueTimeoutMS: 10_000,
     autoIndex: !isProduction,
     autoCreate: !isProduction,

@@ -12,6 +12,7 @@ import { noSqlSanitizer } from "./shared/validation/validation.middleware";
 import {
   requestIdMiddleware,
   globalApiRateLimiter,
+  responseCompressionMiddleware,
   logError,
 } from "./shared/security";
 import { centralErrorHandler } from "./shared/errors";
@@ -150,6 +151,9 @@ export function createApp(config: AppConfig): Express {
 
   // Global Rate Limiting (Health checks skipped)
   app.use(globalApiRateLimiter);
+
+  // Response gzip compression for JSON payloads >= 1 KB (skips /auth for BREACH safety)
+  app.use(responseCompressionMiddleware());
 
   // Cookie Parser for HttpOnly refresh tokens and CSRF double-submit cookies
   app.use(cookieParser());

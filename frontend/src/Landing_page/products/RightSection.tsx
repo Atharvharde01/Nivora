@@ -75,6 +75,8 @@ function RightSection({
               src={imageURL}
               alt={productName}
               className="nivora-product-illustration"
+              loading="lazy"
+              decoding="async"
             />
           </div>
         </div>

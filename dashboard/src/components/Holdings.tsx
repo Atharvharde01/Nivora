@@ -4,7 +4,7 @@
  * Strictly uses server-authoritative integer paise values and isolates sessions.
  */
 
-import React from "react";
+import React, { useMemo } from "react";
 import { useAuth } from "../context/AuthContext";
 import { usePortfolio } from "../context/PortfolioContext";
 import { formatRupees, paiseToRupees } from "../api/types";
@@ -21,28 +21,40 @@ export const Holdings: React.FC = () => {
   } = usePortfolio();
 
   // Holdings represent all positions with positive share quantity
-  const holdings = positions.filter((pos) => pos.quantity > 0);
+  const holdings = useMemo(
+    () => positions.filter((pos) => pos.quantity > 0),
+    [positions]
+  );
 
-  const totalInvestedRupees = summary
-    ? paiseToRupees(summary.totalInvestedPaise)
-    : holdings.reduce(
-        (acc, curr) => acc + paiseToRupees(curr.totalInvestedPaise),
-        0
-      );
-
-  const totalCurrentValueRupees = summary
-    ? paiseToRupees(summary.currentMarketValuePaise)
-    : holdings.reduce(
-        (acc, curr) => acc + paiseToRupees(curr.currentMarketValuePaise),
-        0
-      );
-
-  const totalRealizedPnlRupees = summary
-    ? paiseToRupees(summary.realizedPnlPaise)
-    : holdings.reduce(
-        (acc, curr) => acc + paiseToRupees(curr.realizedPnlPaise),
-        0
-      );
+  const {
+    totalInvestedRupees,
+    totalCurrentValueRupees,
+    totalRealizedPnlRupees,
+  } = useMemo(() => {
+    const invested = summary
+      ? paiseToRupees(summary.totalInvestedPaise)
+      : holdings.reduce(
+          (acc, curr) => acc + paiseToRupees(curr.totalInvestedPaise),
+          0
+        );
+    const currentValue = summary
+      ? paiseToRupees(summary.currentMarketValuePaise)
+      : holdings.reduce(
+          (acc, curr) => acc + paiseToRupees(curr.currentMarketValuePaise),
+          0
+        );
+    const realizedPnl = summary
+      ? paiseToRupees(summary.realizedPnlPaise)
+      : holdings.reduce(
+          (acc, curr) => acc + paiseToRupees(curr.realizedPnlPaise),
+          0
+        );
+    return {
+      totalInvestedRupees: invested,
+      totalCurrentValueRupees: currentValue,
+      totalRealizedPnlRupees: realizedPnl,
+    };
+  }, [summary, holdings]);
 
   return (
     <div className="view-container">

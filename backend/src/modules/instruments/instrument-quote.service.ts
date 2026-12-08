@@ -298,6 +298,23 @@ export class InstrumentQuoteService {
   }
 
   /**
+   * Validates an already-fetched persisted instrument document using this service's
+   * configured clock and freshness thresholds without issuing an additional DB query.
+   */
+  public validateQuoteRecord(
+    record: PersistedInstrumentQuoteRecord,
+    options: ValidateQuoteOptions = {}
+  ): InstrumentQuoteSnapshot {
+    return validateInstrumentQuoteRecord(record, {
+      now: options.now ?? this.nowProvider(),
+      maxQuoteAgeMs: options.maxQuoteAgeMs ?? this.defaultMaxQuoteAgeMs,
+      maxFutureSkewMs: options.maxFutureSkewMs ?? this.defaultMaxFutureSkewMs,
+      requireTradable: options.requireTradable,
+      requireFresh: options.requireFresh,
+    });
+  }
+
+  /**
    * Retrieves and validates a simulated quote snapshot by instrument ID.
    */
   public async getQuoteByInstrumentId(

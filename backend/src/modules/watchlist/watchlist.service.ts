@@ -87,18 +87,32 @@ export class WatchlistService {
 
     let quotes: Array<WatchlistQuoteView | null>;
 
-    if (!this.usesCustomQuoteService) {
-      // Reuse the single batched $in instrument query — zero N+1 round-trips
-      const now = new Date();
+    const inlineValidateQuote =
+      typeof this.quoteService.validateQuoteRecord === "function"
+        ? (record: PersistedInstrumentQuoteRecord) =>
+            this.quoteService.validateQuoteRecord!(record, {
+              requireFresh: false,
+              requireTradable: false,
+            })
+        : !this.usesCustomQuoteService
+        ? (record: PersistedInstrumentQuoteRecord) =>
+            validateInstrumentQuoteRecord(record, {
+              now: new Date(),
+              requireFresh: false,
+              requireTradable: false,
+            })
+        : null;
+
+    if (inlineValidateQuote) {
+      // Reuse the single batched $in instrument query — zero redundant DB round-trip
       quotes = items.map((item) => {
         const inst = instrumentMap.get(item.instrumentId.toString());
         if (!inst) {
           return null;
         }
         try {
-          const validated = validateInstrumentQuoteRecord(
-            inst as unknown as PersistedInstrumentQuoteRecord,
-            { now, requireFresh: false, requireTradable: false }
+          const validated = inlineValidateQuote(
+            inst as unknown as PersistedInstrumentQuoteRecord
           );
           return {
             lastPricePaise: validated.lastPricePaise,

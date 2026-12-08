@@ -61,6 +61,8 @@ const Stats: React.FC = () => {
                 src="/media/images/open-account/acop-benefits.svg"
                 alt="NIVORA simulated trading benefits"
                 className="nivora-split-img"
+                loading="lazy"
+                decoding="async"
               />
             </div>
 

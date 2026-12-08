@@ -24,6 +24,8 @@ function Team(): JSX.Element {
               src="/media/images/Atharv.jpeg"
               alt="Atharv Harde — Creator of NIVORA"
               className="nivora-team-avatar"
+              loading="lazy"
+              decoding="async"
             />
             <h3
               style={{

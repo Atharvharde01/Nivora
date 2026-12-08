@@ -54,10 +54,11 @@ export function createAuthMiddleware(jwtService: JwtService) {
 
       const now = new Date();
 
-      // 2. Retrieve session by decoded 'sid'
-      const session = await SessionModel.findById(decoded.sid).select(
-        "+currentRefreshTokenHash +ipAddress +userAgent"
-      );
+      // 2. Retrieve session and user concurrently in a single Atlas round-trip (.lean() + minimal fields)
+      const [session, user] = await Promise.all([
+        SessionModel.findById(decoded.sid).select("-__v").lean(),
+        UserModel.findById(decoded.sub).select("-__v").lean(),
+      ]);
 
       if (!session) {
         throw new AuthError(
@@ -113,7 +114,7 @@ export function createAuthMiddleware(jwtService: JwtService) {
         );
       }
 
-      // 5. Retrieve User by decoded 'sub' and enforce session-to-user binding
+      // 5. Enforce session-to-user binding and user account status
       if (session.userId.toString() !== decoded.sub) {
         throw new AuthError(
           "UNAUTHORIZED",
@@ -122,7 +123,6 @@ export function createAuthMiddleware(jwtService: JwtService) {
         );
       }
 
-      const user = await UserModel.findById(decoded.sub);
       if (!user) {
         throw new AuthError("USER_NOT_FOUND", "User does not exist.", 404);
       }

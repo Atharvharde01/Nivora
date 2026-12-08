@@ -4,19 +4,21 @@
  * and dynamic authenticated trading view routes.
  */
 
-import React, { useEffect } from "react";
+import React, { Suspense, lazy, useEffect } from "react";
 import { Route, Routes } from "react-router-dom";
 import { Close as CloseIcon } from "@mui/icons-material";
 
 import WatchList from "./WatchList";
 import Summary from "./Summary";
-import MarketsView from "./MarketsView";
-import Orders from "./Orders";
-import TradesView from "./TradesView";
-import Holdings from "./Holdings";
-import Positions from "./Positions";
-import Funds from "./Funds";
-import Apps from "./Apps";
+
+// Route-level code splitting for secondary dashboard workspaces (keeps "/" and Marketwatch eager)
+const MarketsView = lazy(() => import("./MarketsView"));
+const Orders = lazy(() => import("./Orders"));
+const TradesView = lazy(() => import("./TradesView"));
+const Holdings = lazy(() => import("./Holdings"));
+const Positions = lazy(() => import("./Positions"));
+const Funds = lazy(() => import("./Funds"));
+const Apps = lazy(() => import("./Apps"));
 
 export interface DashboardProps {
   isWatchlistOpen?: boolean;
@@ -75,16 +77,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
       </aside>
 
       <main className="content">
-        <Routes>
-          <Route path="/" element={<Summary />} />
-          <Route path="/markets" element={<MarketsView />} />
-          <Route path="/orders" element={<Orders />} />
-          <Route path="/trades" element={<TradesView />} />
-          <Route path="/holdings" element={<Holdings />} />
-          <Route path="/positions" element={<Positions />} />
-          <Route path="/funds" element={<Funds />} />
-          <Route path="/apps" element={<Apps />} />
-        </Routes>
+        <Suspense
+          fallback={<div className="loading-state">Loading workspace view...</div>}
+        >
+          <Routes>
+            <Route path="/" element={<Summary />} />
+            <Route path="/markets" element={<MarketsView />} />
+            <Route path="/orders" element={<Orders />} />
+            <Route path="/trades" element={<TradesView />} />
+            <Route path="/holdings" element={<Holdings />} />
+            <Route path="/positions" element={<Positions />} />
+            <Route path="/funds" element={<Funds />} />
+            <Route path="/apps" element={<Apps />} />
+          </Routes>
+        </Suspense>
       </main>
     </div>
   );

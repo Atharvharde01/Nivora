@@ -16,7 +16,7 @@
     "react": "^18.3.1",
     "react-chartjs-2": "^5.2.0",
     "react-dom": "^18.2.0",
-    "react-router-dom": "^6.22.2",
+    "react-router-dom": "^7.18.7",
     "react-scripts": "5.0.1",
     "web-vitals": "^2.1.4"
   },
@@ -49,5 +49,11 @@
     "@types/react": "18.2.61",
     "@types/react-dom": "18.2.19",
     "typescript": "4.9.5"
+  },
+  "jest": {
+    "moduleNameMapper": {
+      "^react-router/dom$": "<rootDir>/node_modules/react-router/dist/development/dom-export.js",
+      "^react-router$": "<rootDir>/node_modules/react-router/dist/development/index.js"
+    }
   }
 }

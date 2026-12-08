@@ -64,6 +64,7 @@ const Hero: React.FC = () => {
               className="nivora-hero-illustration"
               src="/media/images/open-account/account_open.svg"
               alt="NIVORA simulated trading dashboard preview"
+              decoding="async"
             />
           </div>
         </div>

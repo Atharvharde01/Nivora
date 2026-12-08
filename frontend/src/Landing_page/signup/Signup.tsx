@@ -97,6 +97,7 @@ export const Signup: React.FC<SignupProps> = ({ onRedirect }) => {
                   ? "nivora-otp-illustration"
                   : "nivora-auth-illustration"
               }
+              decoding="async"
             />
           </div>
 
@@ -126,6 +127,8 @@ export const Signup: React.FC<SignupProps> = ({ onRedirect }) => {
               src="/media/images/open-account/stocks-acop.svg"
               alt="Marketwatch and Watchlists"
               className="nivora-feature-icon"
+              loading="lazy"
+              decoding="async"
             />
             <div>
               <h3>Marketwatch &amp; Watchlists</h3>
@@ -141,6 +144,8 @@ export const Signup: React.FC<SignupProps> = ({ onRedirect }) => {
               src="/media/images/open-account/mf-acop.svg"
               alt="Synthetic Market Indices"
               className="nivora-feature-icon"
+              loading="lazy"
+              decoding="async"
             />
             <div>
               <h3>Market Indices &amp; Charts</h3>
@@ -156,6 +161,8 @@ export const Signup: React.FC<SignupProps> = ({ onRedirect }) => {
               src="/media/images/open-account/ipo-acop.svg"
               alt="Simulated BUY and SELL Orders"
               className="nivora-feature-icon"
+              loading="lazy"
+              decoding="async"
             />
             <div>
               <h3>Simulated BUY &amp; SELL Orders</h3>
@@ -171,6 +178,8 @@ export const Signup: React.FC<SignupProps> = ({ onRedirect }) => {
               src="/media/images/open-account/fo-acop.svg"
               alt="Portfolio Tracking and Virtual Funds"
               className="nivora-feature-icon"
+              loading="lazy"
+              decoding="async"
             />
             <div>
               <h3>Portfolio, Holdings &amp; Virtual Funds</h3>
@@ -196,6 +205,8 @@ export const Signup: React.FC<SignupProps> = ({ onRedirect }) => {
                 src="/media/images/open-account/steps-acop.svg"
                 alt="Steps to create a NIVORA practice account"
                 className="nivora-steps-illustration"
+                loading="lazy"
+                decoding="async"
               />
             </div>
 
@@ -231,6 +242,8 @@ export const Signup: React.FC<SignupProps> = ({ onRedirect }) => {
               src="/media/images/open-account/acop-benefits.svg"
               alt="Benefits of simulated trading on NIVORA"
               className="nivora-benefits-illustration"
+              loading="lazy"
+              decoding="async"
             />
             <h2>Benefits of simulated trading with NIVORA</h2>
           </div>

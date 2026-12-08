@@ -1,4 +1,5 @@
 import { ClientSession, HydratedDocument, Model, Types } from "mongoose";
+import { PersistedInstrumentQuoteRecord } from "../instruments/instrument-quote.types";
 import { TransactionRunner } from "../practice-accounts/account.service.types";
 
 export interface IWatchlistItem {
@@ -94,5 +95,16 @@ export interface WatchlistServiceOptions {
         }
       >
     >;
+    validateQuoteRecord?(
+      record: PersistedInstrumentQuoteRecord,
+      options?: { requireFresh?: boolean; requireTradable?: boolean }
+    ): {
+      lastPricePaise: number;
+      bidPricePaise: number;
+      askPricePaise: number;
+      previousClosePaise: number;
+      priceUpdatedAt: Date;
+      isStale: boolean;
+    };
   };
 }

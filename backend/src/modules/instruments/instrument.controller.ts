@@ -22,6 +22,15 @@ export interface InstrumentControllerDependencies {
 export class InstrumentController {
   private readonly quoteService: InstrumentQuoteService;
   private readonly quoteCache: ShortLivedTtlCache<unknown>;
+  private readonly listCache: ShortLivedTtlCache<{
+    items: unknown[];
+    pagination: {
+      page: number;
+      limit: number;
+      total: number;
+      totalPages: number;
+    };
+  }>;
 
   constructor(dependencies: InstrumentControllerDependencies = {}) {
     this.quoteService =
@@ -34,10 +43,15 @@ export class InstrumentController {
       defaultTtlMs: quoteTtl,
       maxEntries: 200,
     });
+    this.listCache = new ShortLivedTtlCache({
+      defaultTtlMs: quoteTtl,
+      maxEntries: 64,
+    });
   }
 
   public clearCache(): void {
     this.quoteCache.clear();
+    this.listCache.clear();
   }
 
   /**
@@ -85,6 +99,30 @@ export class InstrumentController {
           normalizedTradable === "true" || normalizedTradable === "1";
       }
 
+      const normalizedTradableKey =
+        isTradableRaw !== undefined
+          ? String(isTradableRaw).trim().toLowerCase() === "true" ||
+            String(isTradableRaw).trim().toLowerCase() === "1"
+            ? "1"
+            : "0"
+          : "";
+      const isCacheableSearch = !search || search.length <= 32;
+      const listCacheKey = isCacheableSearch
+        ? `list:${(search ?? "").toUpperCase()}|${exchange ?? ""}|${normalizedTradableKey}|${page}|${limit}`
+        : null;
+
+      if (listCacheKey) {
+        const cachedListing = this.listCache.get(listCacheKey);
+        if (cachedListing !== undefined) {
+          res.setHeader("Cache-Control", "private, max-age=2");
+          res.status(200).json({
+            success: true,
+            data: cachedListing,
+          });
+          return;
+        }
+      }
+
       const [items, total] = await Promise.all([
         InstrumentModel.find(filter)
           .sort({ symbol: 1, _id: 1 })
@@ -95,18 +133,24 @@ export class InstrumentController {
       ]);
 
       const totalPages = Math.ceil(total / limit) || 1;
+      const responseData = {
+        items,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages,
+        },
+      };
 
+      if (listCacheKey) {
+        this.listCache.set(listCacheKey, responseData);
+      }
+
+      res.setHeader("Cache-Control", "private, max-age=2");
       res.status(200).json({
         success: true,
-        data: {
-          items,
-          pagination: {
-            page,
-            limit,
-            total,
-            totalPages,
-          },
-        },
+        data: responseData,
       });
     } catch (err: unknown) {
       next(err);
