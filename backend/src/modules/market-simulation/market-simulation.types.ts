@@ -157,10 +157,13 @@ export interface MarketSimulationSchedulerStatus {
   readonly currentSentiment: MarketSentimentRegime;
   readonly lastTickAt: Date | null;
   readonly lastTickUpdatedCount: number;
+  readonly lastTickDurationMs: number | null;
+  readonly maxTickDurationMs: number;
 }
 
 export type MarketSimulationErrorCode =
   | "INVALID_SIMULATION_CONFIG"
+  | "DUPLICATE_SCHEDULER_ACTIVE"
   | "INVALID_INSTRUMENT_STATE"
   | "INVALID_RANDOM_VALUE"
   | "PRICE_INVARIANT_VIOLATION"

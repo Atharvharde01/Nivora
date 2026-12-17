@@ -10,7 +10,15 @@ import {
   MarketIndexCandlesResult,
 } from "../../../api/types";
 import { SelectedInstrument } from "../../../context/MarketContext";
-import CandlestickChart, { CHART_POLL_INTERVAL_MS } from "../CandlestickChart";
+import CandlestickChart, {
+  CHART_INCREMENTAL_POLL_LIMIT,
+  CHART_POLL_INTERVAL_MS,
+  clearChartCandleCacheForTesting,
+} from "../CandlestickChart";
+import {
+  resetInFlightGetCacheForTesting,
+  resetRateLimitCooldownsForTesting,
+} from "../../../utils/requestControl";
 
 // Mock Lightweight Charts
 const mockSeries = {
@@ -160,6 +168,17 @@ const AuthenticatedWrapper: React.FC<{ children: React.ReactNode }> = ({
 describe("CandlestickChart Component", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    clearChartCandleCacheForTesting();
+    resetInFlightGetCacheForTesting();
+    resetRateLimitCooldownsForTesting();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => false,
+    });
     (createChart as jest.Mock).mockReturnValue(mockChart);
     mockChart.addSeries.mockReturnValue(mockSeries);
     mockChart.timeScale.mockReturnValue(mockTimeScale);
@@ -724,5 +743,191 @@ describe("CandlestickChart Component", () => {
       expect(screen.queryByText("Failed to load chart data")).not.toBeInTheDocument();
       expect(screen.queryByText("canceled")).not.toBeInTheDocument();
     });
+  });
+
+  // ==================== PHASE 6.2 STABILIZATION POLLING & BACKOFF TESTS ====================
+
+  test("does not refetch candle history when parent re-renders with a cloned identical instrument object", async () => {
+    const getIndexCandlesSpy = jest
+      .spyOn(MarketApi, "getIndexCandles")
+      .mockResolvedValue({
+        success: true,
+        data: mockIndexCandlesResponse,
+      });
+
+    const { rerender } = render(
+      <AuthProvider autoBootstrap={false}>
+        <AuthenticatedWrapper>
+          <CandlestickChart
+            instrument={{ ...mockIndexInstrument }}
+            interval="1m"
+            onIntervalChange={() => {}}
+          />
+        </AuthenticatedWrapper>
+      </AuthProvider>
+    );
+
+    await waitFor(() => {
+      expect(getIndexCandlesSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Re-render with a fresh object reference representing the exact same instrument & interval
+    rerender(
+      <AuthProvider autoBootstrap={false}>
+        <AuthenticatedWrapper>
+          <CandlestickChart
+            instrument={{ ...mockIndexInstrument }}
+            interval="1m"
+            onIntervalChange={() => {}}
+          />
+        </AuthenticatedWrapper>
+      </AuthProvider>
+    );
+
+    expect(getIndexCandlesSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("uses incremental tail polling (limit: 5) at 30s and updates series without resetting zoom", async () => {
+    jest.useFakeTimers();
+    try {
+      const updatedLastCandle = {
+        ...mockIndexCandlesResponse.candles[1],
+        closeValue: 2407500,
+        highValue: 2408000,
+      };
+      const getIndexCandlesSpy = jest
+        .spyOn(MarketApi, "getIndexCandles")
+        .mockResolvedValueOnce({
+          success: true,
+          data: mockIndexCandlesResponse,
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          data: {
+            ...mockIndexCandlesResponse,
+            candles: [updatedLastCandle],
+          },
+        });
+
+      render(
+        <AuthProvider autoBootstrap={false}>
+          <AuthenticatedWrapper>
+            <CandlestickChart
+              instrument={mockIndexInstrument}
+              interval="1m"
+              onIntervalChange={() => {}}
+            />
+          </AuthenticatedWrapper>
+        </AuthProvider>
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getIndexCandlesSpy).toHaveBeenCalledTimes(1);
+      expect(getIndexCandlesSpy).toHaveBeenNthCalledWith(1, "NIFTY50", {
+        interval: "1m",
+        limit: 375,
+        signal: expect.any(Object),
+      });
+      mockTimeScale.fitContent.mockClear();
+
+      // Advance by CHART_POLL_INTERVAL_MS (30s): must request only incremental tail (limit: 5)
+      await act(async () => {
+        jest.advanceTimersByTime(CHART_POLL_INTERVAL_MS);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getIndexCandlesSpy).toHaveBeenCalledTimes(2);
+      expect(getIndexCandlesSpy).toHaveBeenNthCalledWith(2, "NIFTY50", {
+        interval: "1m",
+        limit: CHART_INCREMENTAL_POLL_LIMIT,
+        signal: expect.any(Object),
+      });
+      expect(mockSeries.update).toHaveBeenCalledWith(
+        expect.objectContaining({ close: 24075.0 })
+      );
+      // Zoom state preserved (fitContent NOT called on background update)
+      expect(mockTimeScale.fitContent).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("pauses chart polling in hidden tab and respects HTTP 429 Retry-After on manual Retry button", async () => {
+    jest.useFakeTimers();
+    try {
+      const getIndexCandlesSpy = jest
+        .spyOn(MarketApi, "getIndexCandles")
+        .mockRejectedValueOnce({
+          response: {
+            status: 429,
+            headers: { "retry-after": "15" },
+            data: {
+              error: {
+                code: "RATE_LIMIT_EXCEEDED",
+                message: "Rate limited on candles.",
+                retryAfterSeconds: 15,
+              },
+            },
+          },
+        })
+        .mockResolvedValue({
+          success: true,
+          data: mockIndexCandlesResponse,
+        });
+
+      render(
+        <AuthProvider autoBootstrap={false}>
+          <AuthenticatedWrapper>
+            <CandlestickChart
+              instrument={mockIndexInstrument}
+              interval="1m"
+              onIntervalChange={() => {}}
+            />
+          </AuthenticatedWrapper>
+        </AuthProvider>
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getIndexCandlesSpy).toHaveBeenCalledTimes(1);
+      const retryBtn = screen.getByRole("button", { name: /Retry in \d+s/i });
+      expect(retryBtn).toBeDisabled();
+
+      // Hide tab and advance 20s: must not poll while hidden
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "hidden",
+      });
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        get: () => true,
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        jest.advanceTimersByTime(20000);
+        await Promise.resolve();
+      });
+      expect(getIndexCandlesSpy).toHaveBeenCalledTimes(1);
+
+      // Cooldown expired: Retry button re-enables and succeeds on click
+      const enabledRetry = screen.getByRole("button", { name: "Retry" });
+      expect(enabledRetry).not.toBeDisabled();
+      await act(async () => {
+        fireEvent.click(enabledRetry);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(getIndexCandlesSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

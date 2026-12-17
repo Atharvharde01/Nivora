@@ -1,3 +1,6 @@
+import { SameSiteOption } from "../modules/auth/cookie.utils";
+import { deriveCsrfSecret } from "../modules/auth/csrf.utils";
+
 export type NodeEnvironment = "development" | "test" | "production";
 
 export const DEV_HOPPSCOTCH_EXTENSION_ORIGIN =
@@ -18,6 +21,9 @@ export interface EnvConfig {
   jwtAccessSecret: string;
   jwtIssuer: string;
   jwtAudience: string;
+  csrfSecret?: string;
+  cookieSameSite?: SameSiteOption;
+  cookieSecure?: boolean;
   trustProxy?: boolean | number | string;
   marketSimulationEnabled?: boolean;
   marketSimulationIntervalMs?: number;
@@ -689,6 +695,72 @@ function validateMarketSimulationMaxMoveBps(
   return { valid: true, value: parsed };
 }
 
+function validateCookieSameSite(
+  rawSameSite: string | undefined
+): { valid: true; value: SameSiteOption } | { valid: false; error: string } {
+  if (rawSameSite === undefined || rawSameSite.trim() === "") {
+    return { valid: true, value: "lax" };
+  }
+  const normalized = rawSameSite.trim().toLowerCase();
+  if (normalized === "lax" || normalized === "strict" || normalized === "none") {
+    return { valid: true, value: normalized };
+  }
+  return {
+    valid: false,
+    error: "COOKIE_SAME_SITE must be one of: 'lax', 'strict', 'none'.",
+  };
+}
+
+function validateCookieSecure(
+  rawSecure: string | undefined,
+  isProduction: boolean,
+  sameSite: SameSiteOption
+): { valid: true; value: boolean } | { valid: false; error: string } {
+  if (rawSecure === undefined || rawSecure.trim() === "") {
+    return { valid: true, value: isProduction || sameSite === "none" };
+  }
+  const normalized = rawSecure.trim().toLowerCase();
+  if (normalized !== "true" && normalized !== "false") {
+    return {
+      valid: false,
+      error: "COOKIE_SECURE must be 'true' or 'false'.",
+    };
+  }
+  const parsed = normalized === "true";
+  if (isProduction && !parsed) {
+    return {
+      valid: false,
+      error: "COOKIE_SECURE must be 'true' in production.",
+    };
+  }
+  if (sameSite === "none" && !parsed) {
+    return {
+      valid: false,
+      error: "COOKIE_SECURE must be 'true' when COOKIE_SAME_SITE is 'none'.",
+    };
+  }
+  return { valid: true, value: parsed };
+}
+
+function validateCsrfSecret(
+  rawSecret: string | undefined,
+  jwtAccessSecret: string,
+  isProduction: boolean
+): { valid: true; value: string } | { valid: false; error: string } {
+  if (!rawSecret || !rawSecret.trim()) {
+    return { valid: true, value: deriveCsrfSecret(jwtAccessSecret) };
+  }
+  const trimmed = rawSecret.trim();
+  const minLength = isProduction ? 32 : 16;
+  if (trimmed.length < minLength) {
+    return {
+      valid: false,
+      error: `CSRF_SECRET must be at least ${minLength} characters long.`,
+    };
+  }
+  return { valid: true, value: trimmed };
+}
+
 export function loadEnvConfig(
   env: NodeJS.ProcessEnv = process.env
 ): EnvConfig {
@@ -780,6 +852,37 @@ export function loadEnvConfig(
     errors.push(marketSimMaxMoveResult.error);
   }
 
+  const cookieSameSiteResult = validateCookieSameSite(env.COOKIE_SAME_SITE);
+  if (!cookieSameSiteResult.valid) {
+    errors.push(cookieSameSiteResult.error);
+  }
+
+  const resolvedSameSite: SameSiteOption = cookieSameSiteResult.valid
+    ? cookieSameSiteResult.value
+    : "lax";
+
+  const cookieSecureResult = validateCookieSecure(
+    env.COOKIE_SECURE,
+    isProduction,
+    resolvedSameSite
+  );
+  if (!cookieSecureResult.valid) {
+    errors.push(cookieSecureResult.error);
+  }
+
+  if (env.COOKIE_DOMAIN !== undefined && env.COOKIE_DOMAIN.trim() !== "") {
+    errors.push(
+      "COOKIE_DOMAIN must not be set. NIVORA uses host-only __Host- refresh cookies for strict subdomain isolation."
+    );
+  }
+
+  const csrfSecretResult = jwtSecretResult.valid
+    ? validateCsrfSecret(env.CSRF_SECRET, jwtSecretResult.value, isProduction)
+    : ({ valid: false, error: "CSRF_SECRET could not be derived because JWT_ACCESS_SECRET is invalid." } as const);
+  if (!csrfSecretResult.valid && jwtSecretResult.valid) {
+    errors.push(csrfSecretResult.error);
+  }
+
   const jwtIssuer =
     env.JWT_ISSUER && env.JWT_ISSUER.trim()
       ? env.JWT_ISSUER.trim()
@@ -800,6 +903,9 @@ export function loadEnvConfig(
     !brevoApiKeyResult.valid ||
     !brevoSenderEmailResult.valid ||
     !jwtSecretResult.valid ||
+    !csrfSecretResult.valid ||
+    !cookieSameSiteResult.valid ||
+    !cookieSecureResult.valid ||
     !marketSimEnabledResult.valid ||
     !marketSimIntervalResult.valid ||
     !marketSimMaxMoveResult.valid
@@ -842,6 +948,9 @@ export function loadEnvConfig(
     jwtAccessSecret: jwtSecretResult.value,
     jwtIssuer,
     jwtAudience,
+    csrfSecret: csrfSecretResult.value,
+    cookieSameSite: cookieSameSiteResult.value,
+    cookieSecure: cookieSecureResult.value,
     trustProxy,
     marketSimulationEnabled: marketSimEnabledResult.value,
     marketSimulationIntervalMs: marketSimIntervalResult.value,

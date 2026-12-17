@@ -9,10 +9,67 @@ export type SameSiteOption = "lax" | "strict" | "none";
 export interface CookieConfig {
   isProduction: boolean;
   sameSite?: SameSiteOption;
+  secure?: boolean;
+  /**
+   * Controls HttpOnly on the host-only API CSRF cookie.
+   * Defaults to `true` in production (JS never reads API-host cookies directly;
+   * dashboard bootstraps CSRF tokens via `GET /auth/csrf`), and `false` in development.
+   */
+  csrfHttpOnly?: boolean;
+}
+
+export interface ResolvedCookieAttributes {
+  readonly isProduction: boolean;
+  readonly sameSite: SameSiteOption;
+  readonly secure: boolean;
+  readonly csrfHttpOnly: boolean;
+  readonly refreshCookieName: string;
 }
 
 export function getRefreshCookieName(isProduction: boolean): string {
   return isProduction ? PROD_REFRESH_COOKIE_NAME : DEV_REFRESH_COOKIE_NAME;
+}
+
+/**
+ * Validates and resolves hardened host-only cookie attributes.
+ * Enforces:
+ * - Production cookies MUST always have `secure: true`.
+ * - `sameSite: "none"` MUST always have `secure: true`.
+ * - Host-only scope (no `domain` attribute, required by `__Host-` prefix).
+ */
+export function resolveCookieAttributes(
+  config: CookieConfig
+): ResolvedCookieAttributes {
+  const isProduction = Boolean(config.isProduction);
+  const sameSite: SameSiteOption = config.sameSite ?? "lax";
+
+  if (isProduction && config.secure === false) {
+    throw new Error(
+      "Unsafe cookie configuration: production authentication cookies must set Secure=true."
+    );
+  }
+
+  const secure =
+    config.secure !== undefined
+      ? Boolean(config.secure)
+      : isProduction || sameSite === "none";
+
+  if (sameSite === "none" && !secure) {
+    throw new Error(
+      "Unsafe cookie configuration: SameSite=None requires Secure=true."
+    );
+  }
+
+  const csrfHttpOnly =
+    config.csrfHttpOnly !== undefined ? Boolean(config.csrfHttpOnly) : isProduction;
+
+  return Object.freeze({
+    isProduction,
+    sameSite,
+    secure,
+    csrfHttpOnly,
+    refreshCookieName: getRefreshCookieName(isProduction),
+  });
 }
 
 export function extractRefreshTokenFromRequest(
@@ -50,65 +107,81 @@ export function extractRefreshTokenFromRequest(
   return undefined;
 }
 
+/**
+ * Sets only the host-only session-bound CSRF cookie (used by `GET /auth/csrf` when
+ * re-synchronizing an evicted CSRF cookie for an already-authenticated refresh session).
+ */
+export function setCsrfCookie(
+  res: Response,
+  csrfToken: string,
+  config: CookieConfig
+): void {
+  const attrs = resolveCookieAttributes(config);
+  const maxAge = 30 * 24 * 60 * 60 * 1000;
+
+  res.cookie(CSRF_COOKIE_NAME, csrfToken, {
+    httpOnly: attrs.csrfHttpOnly,
+    secure: attrs.secure,
+    sameSite: attrs.sameSite,
+    path: "/",
+    maxAge,
+  });
+}
+
 export function setAuthCookies(
   res: Response,
   rawRefreshToken: string,
   csrfToken: string,
   config: CookieConfig
 ): void {
-  const { isProduction } = config;
-  const sameSite = config.sameSite ?? (isProduction ? "lax" : "lax");
-  const secure = isProduction || sameSite === "none";
-  const refreshCookieName = getRefreshCookieName(isProduction);
+  const attrs = resolveCookieAttributes(config);
 
   // 30 days maxAge
   const maxAge = 30 * 24 * 60 * 60 * 1000;
 
-  // 1. Opaque Refresh Token Cookie: HttpOnly, Secure, Host-only (no domain), Path=/
-  res.cookie(refreshCookieName, rawRefreshToken, {
+  // 1. Opaque Refresh Token Cookie: HttpOnly, Secure (in prod), Host-only (no domain), Path=/
+  res.cookie(attrs.refreshCookieName, rawRefreshToken, {
     httpOnly: true,
-    secure,
-    sameSite,
+    secure: attrs.secure,
+    sameSite: attrs.sameSite,
     path: "/",
     maxAge,
   });
 
-  // 2. CSRF Token Cookie: Non-HttpOnly (accessible by JavaScript), Secure, Path=/
+  // 2. Host-only Session-Bound CSRF Cookie: Secure (in prod), Host-only (no domain), Path=/
   res.cookie(CSRF_COOKIE_NAME, csrfToken, {
-    httpOnly: false,
-    secure,
-    sameSite,
+    httpOnly: attrs.csrfHttpOnly,
+    secure: attrs.secure,
+    sameSite: attrs.sameSite,
     path: "/",
     maxAge,
   });
 }
 
 export function clearAuthCookies(res: Response, config: CookieConfig): void {
-  const { isProduction } = config;
-  const sameSite = config.sameSite ?? (isProduction ? "lax" : "lax");
-  const secure = isProduction || sameSite === "none";
-  const refreshCookieName = getRefreshCookieName(isProduction);
+  const attrs = resolveCookieAttributes(config);
 
-  res.clearCookie(refreshCookieName, {
+  res.clearCookie(attrs.refreshCookieName, {
     httpOnly: true,
-    secure,
-    sameSite,
+    secure: attrs.secure,
+    sameSite: attrs.sameSite,
     path: "/",
   });
 
-  if (isProduction) {
+  // Clear legacy development cookie name safely when running in production
+  if (attrs.isProduction) {
     res.clearCookie(DEV_REFRESH_COOKIE_NAME, {
       httpOnly: true,
-      secure,
-      sameSite,
+      secure: attrs.secure,
+      sameSite: attrs.sameSite,
       path: "/",
     });
   }
 
   res.clearCookie(CSRF_COOKIE_NAME, {
-    httpOnly: false,
-    secure,
-    sameSite,
+    httpOnly: attrs.csrfHttpOnly,
+    secure: attrs.secure,
+    sameSite: attrs.sameSite,
     path: "/",
   });
 }

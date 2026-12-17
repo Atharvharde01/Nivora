@@ -1,25 +1,60 @@
 /**
  * NIVORA Trading Platform — Application Shell
- * Wraps top-level navigation, workspace, and modals with AuthProvider and MarketProvider.
+ * Wraps the entire trading workspace inside AuthProvider + ProtectedRoute.
+ * Coordinates responsive Marketwatch drawer toggle between TopBar and Dashboard.
  */
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { AuthProvider } from "../context/AuthContext";
 import { MarketProvider } from "../context/MarketContext";
+import { PortfolioProvider } from "../context/PortfolioContext";
+import ProtectedRoute from "./ProtectedRoute";
 import TopBar from "./TopBar";
 import Dashboard from "./Dashboard";
 import OrderActionWindow from "./OrderActionWindow";
 
-export const Home: React.FC = () => {
+export interface HomeProps {
+  onRedirectToSignup?: (url: string) => void;
+}
+
+const AuthenticatedShell: React.FC = () => {
+  const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
+  const { pathname } = useLocation();
+  const previousPathnameRef = useRef<string>(pathname);
+
+  useEffect(() => {
+    if (previousPathnameRef.current !== pathname) {
+      previousPathnameRef.current = pathname;
+      setIsWatchlistOpen(false);
+    }
+  }, [pathname]);
+
   return (
-    <AuthProvider>
-      <MarketProvider>
-        <div className="nivora-shell">
-          <TopBar />
-          <Dashboard />
-          <OrderActionWindow />
-        </div>
-      </MarketProvider>
+    <div className="nivora-shell">
+      <TopBar
+        isWatchlistOpen={isWatchlistOpen}
+        onToggleWatchlist={() => setIsWatchlistOpen((prev) => !prev)}
+      />
+      <Dashboard
+        isWatchlistOpen={isWatchlistOpen}
+        onCloseWatchlist={() => setIsWatchlistOpen(false)}
+      />
+      <OrderActionWindow />
+    </div>
+  );
+};
+
+export const Home: React.FC<HomeProps> = ({ onRedirectToSignup }) => {
+  return (
+    <AuthProvider onRedirectToSignup={onRedirectToSignup}>
+      <ProtectedRoute onRedirectToSignup={onRedirectToSignup}>
+        <MarketProvider>
+          <PortfolioProvider>
+            <AuthenticatedShell />
+          </PortfolioProvider>
+        </MarketProvider>
+      </ProtectedRoute>
     </AuthProvider>
   );
 };

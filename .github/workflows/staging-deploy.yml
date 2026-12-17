@@ -1,0 +1,154 @@
+name: NIVORA Staging Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_smoke_tests:
+        description: "Run post-deployment staging smoke tests after deploy"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  ci-gates:
+    name: Required CI Gates
+    uses: ./.github/workflows/ci.yml
+
+  security-gate:
+    name: Required Runtime Dependency Gate
+    uses: ./.github/workflows/dependency-audit.yml
+
+  deploy-backend-staging:
+    name: Deploy Backend to Render Staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [ci-gates, security-gate]
+    environment: staging
+    permissions:
+      contents: read
+    outputs:
+      backend_deployed: ${{ steps.trigger.outputs.deployed }}
+    steps:
+      - name: Trigger Render staging deploy hook (if configured)
+        id: trigger
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_STAGING_DEPLOY_HOOK_URL }}
+          STAGING_API_URL: ${{ vars.STAGING_API_URL || secrets.STAGING_API_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RENDER_DEPLOY_HOOK_URL:-}" ]; then
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Render Staging Deployment Skipped"
+              echo "- Secret \`RENDER_STAGING_DEPLOY_HOOK_URL\` is not configured in GitHub Environment \`staging\`."
+              echo "- Add the Render staging deploy hook URL in **Settings -> Environments -> staging -> Secrets** and re-run this workflow."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "Triggering Render staging deploy hook..."
+          HTTP_STATUS="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --request POST "$RENDER_DEPLOY_HOOK_URL")"
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            echo "Render staging deploy hook failed with HTTP $HTTP_STATUS" >&2
+            exit 1
+          fi
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          echo "Render staging deploy hook accepted (HTTP $HTTP_STATUS)."
+
+          if [ -n "${STAGING_API_URL:-}" ]; then
+            CLEAN_API_URL="${STAGING_API_URL%/}"
+            echo "Waiting up to 180s for staging readiness endpoint..."
+            for attempt in $(seq 1 18); do
+              if curl --silent --fail --max-time 10 "${CLEAN_API_URL}/health/ready" | grep -q '"status":"OK"'; then
+                echo "Staging backend /health/ready returned OK on attempt $attempt."
+                exit 0
+              fi
+              sleep 10
+            done
+            echo "Staging backend did not become ready within 180 seconds." >&2
+            exit 1
+          fi
+
+  deploy-web-staging:
+    name: Verify / Trigger Vercel Staging Previews
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [ci-gates, security-gate]
+    environment: staging
+    permissions:
+      contents: read
+    steps:
+      - name: Trigger optional Vercel staging hooks or rely on native Git previews
+        env:
+          VERCEL_FRONTEND_HOOK: ${{ secrets.VERCEL_STAGING_FRONTEND_DEPLOY_HOOK_URL }}
+          VERCEL_DASHBOARD_HOOK: ${{ secrets.VERCEL_STAGING_DASHBOARD_DEPLOY_HOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [ -n "${VERCEL_FRONTEND_HOOK:-}" ]; then
+            STATUS_FE="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --request POST "$VERCEL_FRONTEND_HOOK")"
+            if [ "$STATUS_FE" -lt 200 ] || [ "$STATUS_FE" -ge 300 ]; then
+              echo "Vercel frontend staging hook failed with HTTP $STATUS_FE" >&2
+              exit 1
+            fi
+            echo "Vercel staging frontend deploy hook accepted (HTTP $STATUS_FE)."
+          else
+            echo "No VERCEL_STAGING_FRONTEND_DEPLOY_HOOK_URL configured; relying on Vercel native Git preview deployment."
+          fi
+
+          if [ -n "${VERCEL_DASHBOARD_HOOK:-}" ]; then
+            STATUS_DB="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --request POST "$VERCEL_DASHBOARD_HOOK")"
+            if [ "$STATUS_DB" -lt 200 ] || [ "$STATUS_DB" -ge 300 ]; then
+              echo "Vercel dashboard staging hook failed with HTTP $STATUS_DB" >&2
+              exit 1
+            fi
+            echo "Vercel staging dashboard deploy hook accepted (HTTP $STATUS_DB)."
+          else
+            echo "No VERCEL_STAGING_DASHBOARD_DEPLOY_HOOK_URL configured; relying on Vercel native Git preview deployment."
+          fi
+
+  staging-smoke-tests:
+    name: Staging Post-Deployment Smoke Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [deploy-backend-staging, deploy-web-staging]
+    if: ${{ inputs.run_smoke_tests != false }}
+    environment: staging
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Run staging smoke test suite (skips cleanly if URLs unconfigured)
+        env:
+          SMOKE_MODE: staging
+          SMOKE_BACKEND_URL: ${{ vars.STAGING_API_URL || secrets.STAGING_API_URL }}
+          SMOKE_FRONTEND_URL: ${{ vars.STAGING_FRONTEND_URL || secrets.STAGING_FRONTEND_URL }}
+          SMOKE_DASHBOARD_URL: ${{ vars.STAGING_DASHBOARD_URL || secrets.STAGING_DASHBOARD_URL }}
+          SMOKE_AUTH_TOKEN: ${{ secrets.STAGING_SMOKE_AUTH_TOKEN }}
+          SMOKE_ALLOW_STAGING_TRADING: ${{ vars.STAGING_SMOKE_ALLOW_TRADING || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SMOKE_BACKEND_URL:-}" ] && [ -z "${SMOKE_FRONTEND_URL:-}" ] && [ -z "${SMOKE_DASHBOARD_URL:-}" ]; then
+            {
+              echo "### Staging Smoke Tests Skipped"
+              echo "- None of \`STAGING_API_URL\`, \`STAGING_FRONTEND_URL\`, or \`STAGING_DASHBOARD_URL\` are configured in GitHub Environment \`staging\`."
+              echo "- Configure staging target URLs in **Settings -> Environments -> staging -> Variables** to enable automated post-deploy smoke checks."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          node scripts/deployment-smoke-test.mjs

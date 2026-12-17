@@ -12,6 +12,7 @@ import { noSqlSanitizer } from "./shared/validation/validation.middleware";
 import {
   requestIdMiddleware,
   globalApiRateLimiter,
+  responseCompressionMiddleware,
   logError,
 } from "./shared/security";
 import { centralErrorHandler } from "./shared/errors";
@@ -136,12 +137,23 @@ export function createApp(config: AppConfig): Express {
         "Origin",
         "X-Request-Id",
       ],
-      exposedHeaders: ["X-Request-Id", "Retry-After"],
+      exposedHeaders: [
+        "X-Request-Id",
+        "Retry-After",
+        "RateLimit-Limit",
+        "RateLimit-Remaining",
+        "RateLimit-Reset",
+      ],
+      // Cache CORS preflight OPTIONS responses for 10 minutes to eliminate redundant 5s preflight churn
+      maxAge: 600,
     })
   );
 
   // Global Rate Limiting (Health checks skipped)
   app.use(globalApiRateLimiter);
+
+  // Response gzip compression for JSON payloads >= 1 KB (skips /auth for BREACH safety)
+  app.use(responseCompressionMiddleware());
 
   // Cookie Parser for HttpOnly refresh tokens and CSRF double-submit cookies
   app.use(cookieParser());

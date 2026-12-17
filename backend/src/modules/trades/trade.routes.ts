@@ -5,6 +5,7 @@ import {
   listTradesQuerySchema,
   tradeIdParamsSchema,
 } from "../../shared/validation/schemas";
+import { authenticatedReadRateLimiter } from "../../shared/security";
 
 export function createTradeRouter(
   controller: TradeController,
@@ -13,6 +14,7 @@ export function createTradeRouter(
   const router = Router();
 
   router.use(authMiddleware);
+  router.use(authenticatedReadRateLimiter);
 
   router.get(
     "/",

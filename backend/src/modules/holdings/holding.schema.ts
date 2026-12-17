@@ -171,14 +171,15 @@ export const HoldingSchema = new Schema<IHolding>(
             "averageBuyPricePaise must be a non-negative safe integer in paise.",
         },
         {
-          validator: function (this: IHolding, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<IHolding>;
             if (
               !isNonNegativeSafeInteger(value) ||
-              !isNonNegativeSafeInteger(this.quantity)
+              !isNonNegativeSafeInteger(doc.quantity)
             ) {
               return true;
             }
-            if (this.quantity === 0) {
+            if (doc.quantity === 0) {
               return value === 0;
             }
             return value >= 1;
@@ -200,17 +201,18 @@ export const HoldingSchema = new Schema<IHolding>(
             "totalInvestedPaise must be a non-negative safe integer in paise.",
         },
         {
-          validator: function (this: IHolding, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<IHolding>;
             if (
               !isNonNegativeSafeInteger(value) ||
-              !isNonNegativeSafeInteger(this.quantity)
+              !isNonNegativeSafeInteger(doc.quantity)
             ) {
               return true;
             }
-            if (this.quantity === 0) {
+            if (doc.quantity === 0) {
               return value === 0;
             }
-            return value >= this.quantity;
+            return value >= doc.quantity;
           },
           message:
             "totalInvestedPaise must be 0 when quantity is 0, and at least equal to quantity when quantity is positive.",

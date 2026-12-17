@@ -15,6 +15,11 @@ export interface MarketSimulationSchedulerOptions {
   readonly enabled?: boolean;
   readonly intervalMs?: number;
   readonly unrefTimer?: boolean;
+  /**
+   * Disables the process-wide duplicate-scheduler lock.
+   * Keep `false` (default) in production so only one simulation loop can run per backend process.
+   */
+  readonly allowMultipleInProcess?: boolean;
   readonly onTickCompleted?: (result: MarketSimulationTickResult) => void;
   readonly onTickError?: (err: unknown) => void;
 }
@@ -33,10 +38,13 @@ export interface MarketSimulationSchedulerOptions {
  *   production deployments would use a dedicated worker process.
  */
 export class MarketSimulationScheduler {
+  private static activeProcessScheduler: MarketSimulationScheduler | null = null;
+
   private readonly service: MarketSimulationService;
   private readonly enabled: boolean;
   private readonly intervalMs: number;
   private readonly unrefTimer: boolean;
+  private readonly allowMultipleInProcess: boolean;
   private readonly onTickCompleted?: (result: MarketSimulationTickResult) => void;
   private readonly onTickError?: (err: unknown) => void;
 
@@ -46,6 +54,12 @@ export class MarketSimulationScheduler {
   private failedTicks = 0;
   private lastTickAt: Date | null = null;
   private lastTickUpdatedCount = 0;
+  private lastTickDurationMs: number | null = null;
+  private maxTickDurationMs = 0;
+
+  public static hasActiveProcessScheduler(): boolean {
+    return MarketSimulationScheduler.activeProcessScheduler !== null;
+  }
 
   constructor(options: MarketSimulationSchedulerOptions) {
     if (!options || !options.service) {
@@ -73,6 +87,7 @@ export class MarketSimulationScheduler {
     this.enabled = options.enabled ?? true;
     this.intervalMs = intervalMs;
     this.unrefTimer = options.unrefTimer ?? false;
+    this.allowMultipleInProcess = options.allowMultipleInProcess ?? false;
     this.onTickCompleted = options.onTickCompleted;
     this.onTickError = options.onTickError;
   }
@@ -98,12 +113,15 @@ export class MarketSimulationScheduler {
       currentSentiment: engine.getCurrentSentiment(),
       lastTickAt: this.lastTickAt ? new Date(this.lastTickAt.getTime()) : null,
       lastTickUpdatedCount: this.lastTickUpdatedCount,
+      lastTickDurationMs: this.lastTickDurationMs,
+      maxTickDurationMs: this.maxTickDurationMs,
     });
   }
 
   /**
    * Starts the periodic simulation loop if `enabled` is true.
    * Idempotent: calling `start()` while already running is a safe no-op.
+   * Enforces a process-wide single-scheduler lock unless `allowMultipleInProcess` is true.
    */
   public start(): boolean {
     if (!this.enabled) {
@@ -112,8 +130,21 @@ export class MarketSimulationScheduler {
     if (this.running) {
       return true;
     }
+    if (
+      !this.allowMultipleInProcess &&
+      MarketSimulationScheduler.activeProcessScheduler !== null &&
+      MarketSimulationScheduler.activeProcessScheduler !== this
+    ) {
+      throw new MarketSimulationError(
+        "DUPLICATE_SCHEDULER_ACTIVE",
+        "Another MarketSimulationScheduler instance is already active in this process. Stop it before starting a second scheduler."
+      );
+    }
 
     this.running = true;
+    if (!this.allowMultipleInProcess) {
+      MarketSimulationScheduler.activeProcessScheduler = this;
+    }
     this.scheduleNextTick();
     return true;
   }
@@ -128,7 +159,13 @@ export class MarketSimulationScheduler {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    await this.service.waitForActiveTick();
+    try {
+      await this.service.waitForActiveTick();
+    } finally {
+      if (MarketSimulationScheduler.activeProcessScheduler === this) {
+        MarketSimulationScheduler.activeProcessScheduler = null;
+      }
+    }
   }
 
   private scheduleNextTick(): void {
@@ -152,6 +189,10 @@ export class MarketSimulationScheduler {
           this.completedTicks += 1;
           this.lastTickAt = result.timestamp;
           this.lastTickUpdatedCount = result.updatedCount;
+          this.lastTickDurationMs = result.durationMs;
+          if (result.durationMs > this.maxTickDurationMs) {
+            this.maxTickDurationMs = result.durationMs;
+          }
         }
         if (this.onTickCompleted) {
           this.onTickCompleted(result);

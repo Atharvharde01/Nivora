@@ -1,11 +1,19 @@
 import {
   apiClient,
+  AuthApi,
+  clearInMemoryCsrfToken,
+  getInMemoryCsrfToken,
+  resetRefreshDeduplicationForTesting,
+  setInMemoryCsrfToken,
   setTokenGetter,
   setOnUnauthorized,
   DEFAULT_API_URL,
   API_TIMEOUT_MS,
   WatchlistApi,
   InstrumentsApi,
+  OrdersApi,
+  PortfolioApi,
+  AccountsApi,
 } from "../client";
 
 describe("API Client Configuration & Interceptors", () => {
@@ -151,6 +159,400 @@ describe("API Client Configuration & Interceptors", () => {
         params: { search: "reliance", isTradable: true, page: 1, limit: 10 },
         signal: controller.signal,
       });
+    });
+  });
+
+  describe("OrdersApi, PortfolioApi & AccountsApi Corrected Endpoints", () => {
+    test("OrdersApi.placeOrder sends POST /api/v1/orders with Idempotency-Key header and clean payload", async () => {
+      const postSpy = jest.spyOn(apiClient, "post").mockResolvedValue({
+        data: {
+          success: true,
+          data: {
+            status: "EXECUTED",
+            wasIdempotentReplay: false,
+            order: { _id: "ord-1", status: "EXECUTED" },
+            trade: { _id: "trd-1" },
+          },
+        },
+      });
+
+      const payload = {
+        instrumentId: "664000000000000000000010",
+        side: "BUY" as const,
+        quantity: 5,
+      };
+      const idempotencyKey = "test-idempotency-key-12345";
+
+      const res = await OrdersApi.placeOrder(payload, idempotencyKey);
+      expect(postSpy).toHaveBeenCalledWith("/api/v1/orders", payload, {
+        headers: {
+          "Idempotency-Key": idempotencyKey,
+        },
+      });
+      expect(res.data?.status).toBe("EXECUTED");
+    });
+
+    test("OrdersApi.getOrders calls GET /api/v1/orders with query parameters", async () => {
+      const getSpy = jest.spyOn(apiClient, "get").mockResolvedValue({
+        data: {
+          success: true,
+          data: { items: [] },
+        },
+      });
+
+      await OrdersApi.getOrders({ page: 2, limit: 10 });
+      expect(getSpy).toHaveBeenCalledWith("/api/v1/orders", {
+        params: { page: 2, limit: 10 },
+      });
+    });
+
+    test("PortfolioApi.getPortfolio calls GET /api/v1/portfolio", async () => {
+      const getSpy = jest.spyOn(apiClient, "get").mockResolvedValue({
+        data: {
+          success: true,
+          data: {
+            practiceAccountId: "acc-1",
+            summary: { cashBalancePaise: 100000000 },
+            positions: [],
+            activePositionsCount: 0,
+          },
+        },
+      });
+
+      const res = await PortfolioApi.getPortfolio();
+      expect(getSpy).toHaveBeenCalledWith("/api/v1/portfolio", {
+        params: undefined,
+      });
+      expect(res.data?.practiceAccountId).toBe("acc-1");
+    });
+
+    test("AccountsApi.getActiveAccount calls GET /api/v1/accounts/active", async () => {
+      const getSpy = jest.spyOn(apiClient, "get").mockResolvedValue({
+        data: {
+          success: true,
+          data: {
+            account: {
+              accountId: "acc-1",
+              accountNumber: 1001,
+              cashBalancePaise: 100000000,
+            },
+          },
+        },
+      });
+
+      const res = await AccountsApi.getActiveAccount();
+      expect(getSpy).toHaveBeenCalledWith("/api/v1/accounts/active");
+      expect(res.data?.account.accountNumber).toBe(1001);
+    });
+  });
+
+  describe("Phase 6.5.1 — AuthApi Cross-Origin In-Memory CSRF Bootstrap, Rotation & Logout", () => {
+    beforeEach(() => {
+      resetRefreshDeduplicationForTesting();
+    });
+
+    afterEach(() => {
+      resetRefreshDeduplicationForTesting();
+      jest.restoreAllMocks();
+    });
+
+    test("configures apiClient with withCredentials: true for host-only API cookies", () => {
+      expect(apiClient.defaults.withCredentials).toBe(true);
+    });
+
+    test("bootstraps CSRF via GET /auth/csrf without reading document.cookie, sends X-CSRF-Token on refresh, and stores rotated token in memory", async () => {
+      const cookieGetterSpy = jest
+        .spyOn(document, "cookie", "get")
+        .mockReturnValue("");
+      const storageSetSpy = jest.spyOn(Storage.prototype, "setItem");
+
+      const getSpy = jest.spyOn(apiClient, "get").mockResolvedValueOnce({
+        data: {
+          success: true,
+          csrfToken: "bootstrap-salt.bootstrap-hmac",
+        },
+      });
+      const postSpy = jest.spyOn(apiClient, "post").mockResolvedValueOnce({
+        data: {
+          success: true,
+          accessToken: "fresh-access-jwt",
+          csrfToken: "rotated-salt.rotated-hmac",
+          user: {
+            id: "user-1",
+            email: "trader@nivora.in",
+            displayName: "Atharv Harde",
+            status: "ACTIVE",
+          },
+          session: {
+            id: "sess-1",
+            status: "ACTIVE",
+            idleExpiresAt: "2026-12-20T00:00:00.000Z",
+            absoluteExpiresAt: "2027-01-12T00:00:00.000Z",
+          },
+        },
+      });
+
+      const res = await AuthApi.refresh();
+
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(getSpy).toHaveBeenCalledWith("/auth/csrf");
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(postSpy).toHaveBeenCalledWith(
+        "/auth/refresh",
+        {},
+        {
+          headers: {
+            "X-CSRF-Token": "bootstrap-salt.bootstrap-hmac",
+          },
+        }
+      );
+      expect(res.accessToken).toBe("fresh-access-jwt");
+      expect(getInMemoryCsrfToken()).toBe("rotated-salt.rotated-hmac");
+      expect(cookieGetterSpy).not.toHaveBeenCalled();
+      expect(storageSetSpy).not.toHaveBeenCalled();
+    });
+
+    test("reuses cached in-memory CSRF token on subsequent refresh without redundant GET /auth/csrf", async () => {
+      setInMemoryCsrfToken("cached-salt.cached-hmac");
+
+      const getSpy = jest.spyOn(apiClient, "get");
+      const postSpy = jest.spyOn(apiClient, "post").mockResolvedValueOnce({
+        data: {
+          success: true,
+          accessToken: "jwt-2",
+          csrfToken: "rotated-2.hmac-2",
+          user: {
+            id: "user-1",
+            email: "trader@nivora.in",
+            displayName: "Atharv Harde",
+            status: "ACTIVE",
+          },
+          session: {
+            id: "sess-1",
+            status: "ACTIVE",
+            idleExpiresAt: "2026-12-20T00:00:00.000Z",
+            absoluteExpiresAt: "2027-01-12T00:00:00.000Z",
+          },
+        },
+      });
+
+      const res = await AuthApi.refresh();
+
+      expect(getSpy).not.toHaveBeenCalled();
+      expect(postSpy).toHaveBeenCalledWith(
+        "/auth/refresh",
+        {},
+        {
+          headers: {
+            "X-CSRF-Token": "cached-salt.cached-hmac",
+          },
+        }
+      );
+      expect(res.accessToken).toBe("jwt-2");
+      expect(getInMemoryCsrfToken()).toBe("rotated-2.hmac-2");
+    });
+
+    test("auto-recovers once when cached CSRF token receives 403 CSRF_TOKEN_MISMATCH", async () => {
+      setInMemoryCsrfToken("stale-salt.stale-hmac");
+
+      const csrfMismatchError = {
+        isAxiosError: true,
+        response: {
+          status: 403,
+          data: {
+            success: false,
+            error: {
+              code: "CSRF_TOKEN_MISMATCH",
+              message: "Invalid or missing CSRF token.",
+            },
+          },
+        },
+      };
+
+      const getSpy = jest.spyOn(apiClient, "get").mockResolvedValueOnce({
+        data: {
+          success: true,
+          csrfToken: "fresh-salt.fresh-hmac",
+        },
+      });
+      const postSpy = jest
+        .spyOn(apiClient, "post")
+        .mockRejectedValueOnce(csrfMismatchError)
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            accessToken: "recovered-jwt",
+            csrfToken: "final-salt.final-hmac",
+            user: {
+              id: "user-1",
+              email: "trader@nivora.in",
+              displayName: "Atharv Harde",
+              status: "ACTIVE",
+            },
+            session: {
+              id: "sess-1",
+              status: "ACTIVE",
+              idleExpiresAt: "2026-12-20T00:00:00.000Z",
+              absoluteExpiresAt: "2027-01-12T00:00:00.000Z",
+            },
+          },
+        });
+
+      const res = await AuthApi.refresh();
+
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(getSpy).toHaveBeenCalledWith("/auth/csrf");
+      expect(postSpy).toHaveBeenCalledTimes(2);
+      expect(postSpy).toHaveBeenNthCalledWith(
+        1,
+        "/auth/refresh",
+        {},
+        { headers: { "X-CSRF-Token": "stale-salt.stale-hmac" } }
+      );
+      expect(postSpy).toHaveBeenNthCalledWith(
+        2,
+        "/auth/refresh",
+        {},
+        { headers: { "X-CSRF-Token": "fresh-salt.fresh-hmac" } }
+      );
+      expect(res.accessToken).toBe("recovered-jwt");
+      expect(getInMemoryCsrfToken()).toBe("final-salt.final-hmac");
+    });
+
+    test("deduplicates concurrent CSRF bootstrap and refresh requests (single-flight)", async () => {
+      const getSpy = jest.spyOn(apiClient, "get").mockImplementation(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(
+              () =>
+                resolve({
+                  data: {
+                    success: true,
+                    csrfToken: "sf-salt.sf-hmac",
+                  },
+                }),
+              15
+            )
+          )
+      );
+      const postSpy = jest.spyOn(apiClient, "post").mockImplementation(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(
+              () =>
+                resolve({
+                  data: {
+                    success: true,
+                    accessToken: "single-flight-jwt",
+                    csrfToken: "sf-rot.sf-rot-hmac",
+                    user: {
+                      id: "user-1",
+                      email: "trader@nivora.in",
+                      displayName: "Atharv Harde",
+                      status: "ACTIVE",
+                    },
+                    session: {
+                      id: "sess-1",
+                      status: "ACTIVE",
+                      idleExpiresAt: "2026-12-20T00:00:00.000Z",
+                      absoluteExpiresAt: "2027-01-12T00:00:00.000Z",
+                    },
+                  },
+                }),
+              15
+            )
+          )
+      );
+
+      const [r1, r2, r3] = await Promise.all([
+        AuthApi.refreshDeduplicated(),
+        AuthApi.refreshDeduplicated(),
+        AuthApi.refreshDeduplicated(),
+      ]);
+
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(r1.accessToken).toBe("single-flight-jwt");
+      expect(r2.accessToken).toBe("single-flight-jwt");
+      expect(r3.accessToken).toBe("single-flight-jwt");
+      expect(getInMemoryCsrfToken()).toBe("sf-rot.sf-rot-hmac");
+    });
+
+    test("handles CSRF bootstrap failure (401 expired session / 403 untrusted Origin) cleanly without calling /auth/refresh", async () => {
+      setInMemoryCsrfToken("old-token.hmac");
+      const getSpy = jest.spyOn(apiClient, "get").mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 403,
+          data: {
+            success: false,
+            error: {
+              code: "FORBIDDEN",
+              message: "Untrusted request origin.",
+            },
+          },
+        },
+      });
+      const postSpy = jest.spyOn(apiClient, "post");
+
+      await expect(AuthApi.bootstrapCsrf()).rejects.toBeDefined();
+      expect(getInMemoryCsrfToken()).toBeNull();
+      expect(getSpy).toHaveBeenCalledWith("/auth/csrf");
+
+      // Refresh with bootstrap 401 never posts to /auth/refresh
+      getSpy.mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 401,
+          data: {
+            success: false,
+            error: {
+              code: "SESSION_EXPIRED",
+              message: "Refresh session missing.",
+            },
+          },
+        },
+      });
+      await expect(AuthApi.refresh()).rejects.toBeDefined();
+      expect(postSpy).not.toHaveBeenCalled();
+      expect(getInMemoryCsrfToken()).toBeNull();
+    });
+
+    test("AuthApi.logout bootstraps CSRF when missing, attaches X-CSRF-Token, and always clears in-memory CSRF token", async () => {
+      clearInMemoryCsrfToken();
+
+      const getSpy = jest.spyOn(apiClient, "get").mockResolvedValueOnce({
+        data: {
+          success: true,
+          csrfToken: "logout-salt.logout-hmac",
+        },
+      });
+      const postSpy = jest.spyOn(apiClient, "post").mockResolvedValueOnce({
+        data: {
+          success: true,
+          message: "Logged out successfully.",
+        },
+      });
+
+      const res = await AuthApi.logout();
+      expect(getSpy).toHaveBeenCalledWith("/auth/csrf");
+      expect(postSpy).toHaveBeenCalledWith(
+        "/auth/logout",
+        {},
+        {
+          headers: {
+            "X-CSRF-Token": "logout-salt.logout-hmac",
+          },
+        }
+      );
+      expect(res.success).toBe(true);
+      expect(getInMemoryCsrfToken()).toBeNull();
+
+      // Even if logout request fails, cached CSRF token is cleared in finally
+      setInMemoryCsrfToken("pre-fail.hmac");
+      postSpy.mockRejectedValueOnce(new Error("Network error"));
+      await expect(AuthApi.logout()).rejects.toThrow("Network error");
+      expect(getInMemoryCsrfToken()).toBeNull();
     });
   });
 });

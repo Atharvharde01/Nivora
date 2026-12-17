@@ -1,40 +1,69 @@
+/**
+ * NIVORA Support Page — Searchable Help Hero
+ * Live client-side filtering across NIVORA help topics (zero dead links or fake phone/email info).
+ */
+
 import React from "react";
 
-function Hero(): JSX.Element {
+const QUICK_TOPICS = [
+  "Email OTP",
+  "Display Name",
+  "Virtual Funds",
+  "BUY / SELL",
+  "Charts",
+  "Logout",
+] as const;
+
+export interface SupportHeroProps {
+  searchQuery?: string;
+  onSearchChange?: (query: string) => void;
+}
+
+function Hero({ searchQuery = "", onSearchChange }: SupportHeroProps): JSX.Element {
   return (
-    <section className="container-fluid" id="supportHero">
-      <div className="p-5" id="supportWrapper">
-        <h4>Support Portal</h4>
-        <a href="">Track Tickets</a>
-      </div>
-      <div
-        className="row"
-        style={{
-          padding: "16px 0px 16px 100px",
-          margin: "16px 0px 16px 100px",
-        }}
-      >
-        <div className="col-6 p-3">
-          <h1 className="fs-3">
-            Search for an answer or browse help topics to create a ticket
-          </h1>
-          <input placeholder="Eg. how do I activate F&O" />
-          <br />
-          <a href="">Track account opening</a>
-          <a href="">Track segment activation</a>
-          <a href="">Intraday margins</a>
-          <a href="">Kite user manual</a>
+    <section className="nivora-support-hero">
+      <div className="nivora-container">
+        <h1>NIVORA Help Center</h1>
+        <p>
+          Search answers about passwordless email OTP access, simulated trading,
+          virtual practice accounts, charts, and profile settings.
+        </p>
+
+        <div className="nivora-support-search-wrap">
+          <i
+            className="bi bi-search nivora-support-search-icon"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            aria-label="Search NIVORA help topics"
+            placeholder="Search help topics (e.g., OTP, virtual funds, display name, orders)..."
+            className="nivora-support-search-input"
+            value={searchQuery}
+            onChange={(e) => onSearchChange?.(e.target.value)}
+          />
         </div>
-        <div className="col-6 p-3 ps-5">
-          <h1 className="fs-3">Featured</h1>
-          <ol>
-            <li>
-              <a href="">Current Takeovers and Delisting - January 2024</a>
-            </li>
-            <li>
-              <a href="">Latest Intraday leverages - MIS & CO</a>
-            </li>
-          </ol>
+
+        <div className="nivora-support-quick-tags" aria-label="Popular topics">
+          {QUICK_TOPICS.map((topic) => (
+            <button
+              key={topic}
+              type="button"
+              className="nivora-support-tag-btn"
+              onClick={() => onSearchChange?.(topic)}
+            >
+              {topic}
+            </button>
+          ))}
+          {searchQuery && (
+            <button
+              type="button"
+              className="nivora-support-tag-btn"
+              onClick={() => onSearchChange?.("")}
+            >
+              Clear filter
+            </button>
+          )}
         </div>
       </div>
     </section>
@@ -42,4 +71,3 @@ function Hero(): JSX.Element {
 }
 
 export default Hero;
-

@@ -1,89 +1,882 @@
+@import "./styles/design-tokens.css";
+
+/* ==========================================================================
+   NIVORA Public Website — Global Layout, Typography & Components
+   Restrained, modern financial-product aesthetic. Zero horizontal overflow.
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  overflow-x: clip;
+}
+
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
-    sans-serif;
+  font-family: var(--nivora-font-sans);
+  font-size: var(--text-body);
+  color: var(--nivora-text-primary);
+  background-color: var(--nivora-bg);
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overflow-x: clip;
 }
 
 code {
-  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
-    monospace;
-}
-.btn{
-  width: 25%;
-  margin: 0 auto;
-  
-    background-color: #387ed1;
-    color: #fff;
-    border: 1px solid rgba(0, 0, 0, 0) !important;
-    border-radius: 3px;
-    padding: 10px 10px;
-}
-.home_img {
-    max-width: 80%;
-    max-height: 60vh;
-    height: auto;
-    display: block;
-    margin: 0 auto;   /* centers the image */
-}
-.nav-item{
-    margin-left: 40px;
-     color: #666;
-    /* font-size: .9rem; */
-    transition: color .3s;
-    /* display: inline-block; */
-    /* padding: 10px; */
-    box-sizing: border-box;
-}
-.navbar-nav {
-margin-left: 60px;   
+  font-family: var(--nivora-font-mono);
 }
 
-.social {
-    list-style: none;
-    display: flex;
-    gap: 20px;
-    padding: 0;
-    margin: 15px 0;
+img {
+  max-width: 100%;
+  height: auto;
 }
 
-.social li {
-    display: inline-block;
+a {
+  color: var(--nivora-primary);
+  transition: color 0.15s ease;
 }
 
-.social a {
-    text-decoration: none;
-    color: #666;
-    font-size: 26px;
-    transition: color 0.3s ease;
-    cursor: pointer;
+a:hover {
+  color: var(--nivora-primary-hover);
 }
 
-.social a:hover {
-    color: #387ed1;
-}
-
-#supportHero{
-  background-color: rgb(56, 126, 209);
-  color: white;
-}
-
-#supportHero a{
-  color: white;
-}
-
-#supportWrapper{
-  display: flex;
-  justify-content: space-between;
-  margin: 0 170px;
-}
-
-#supportHero input{
-  padding: 20px 50px;
+/* Shared Container & Section Rhythm */
+.nivora-container {
   width: 100%;
-  font-size: 20px;
-  border-radius: 10px;
-  border: none;
+  max-width: var(--container-max);
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+.nivora-page-section {
+  padding: 72px 0;
+}
+
+.nivora-page-section-subtle {
+  padding: 72px 0;
+  background-color: var(--nivora-bg-subtle);
+  border-top: 1px solid var(--nivora-border);
+  border-bottom: 1px solid var(--nivora-border);
+}
+
+.nivora-section-header {
+  text-align: center;
+  max-width: 680px;
+  margin: 0 auto 48px;
+}
+
+.nivora-section-header h2 {
+  font-size: var(--text-section-title);
+  font-weight: var(--weight-semibold);
+  color: var(--nivora-text-primary);
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  margin: 0 0 12px;
+}
+
+.nivora-section-header p {
+  font-size: var(--text-lead);
+  color: var(--nivora-text-secondary);
+  margin: 0;
+  line-height: 1.6;
+}
+
+.nivora-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--nivora-primary-light);
+  border: 1px solid var(--nivora-primary-border);
+  color: var(--nivora-primary);
+  font-size: 0.78rem;
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.02em;
+  margin-bottom: 16px;
+}
+
+/* Brand Lockup */
+.nivora-brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  line-height: 1;
+}
+
+.nivora-brand-emblem {
+  flex-shrink: 0;
+  display: block;
+}
+
+.nivora-brand-text-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nivora-brand-wordmark {
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  line-height: 1;
+}
+
+.nivora-brand-tagline {
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  line-height: 1.1;
+}
+
+/* Standardized Buttons */
+.nivora-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--btn-height-md);
+  padding: 0 22px;
+  border-radius: var(--radius-sm);
+  font-size: 0.94rem;
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 0.15s ease, border-color 0.15s ease,
+    color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+  white-space: nowrap;
+}
+
+.nivora-btn-lg {
+  min-height: var(--btn-height-lg);
+  padding: 0 28px;
+  font-size: 0.98rem;
+}
+
+.nivora-btn-primary {
+  background-color: var(--nivora-primary);
+  color: #ffffff;
+}
+
+.nivora-btn-primary:hover {
+  background-color: var(--nivora-primary-hover);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
+}
+
+.nivora-btn-secondary {
+  background-color: #ffffff;
+  color: var(--nivora-text-primary);
+  border-color: var(--nivora-border-strong);
+}
+
+.nivora-btn-secondary:hover {
+  background-color: var(--nivora-bg-subtle);
+  color: var(--nivora-text-primary);
+  border-color: #94a3b8;
+}
+
+.nivora-btn-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--nivora-primary);
+  font-weight: var(--weight-semibold);
+  font-size: 0.94rem;
+  text-decoration: none;
+}
+
+.nivora-btn-link:hover {
+  color: var(--nivora-primary-hover);
+  text-decoration: underline;
+}
+
+/* Standardized Cards */
+.nivora-card {
+  background: var(--nivora-bg);
+  border: 1px solid var(--nivora-border);
+  border-radius: var(--radius-md);
+  padding: var(--card-padding);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.nivora-card:hover {
+  border-color: var(--nivora-border-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.nivora-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.76rem;
+  font-weight: var(--weight-semibold);
+}
+
+.nivora-badge-success {
+  background: var(--nivora-success-light);
+  color: var(--nivora-success-dark);
+  border: 1px solid #a7f3d0;
+}
+
+.nivora-badge-primary {
+  background: var(--nivora-primary-light);
+  color: var(--nivora-primary);
+  border: 1px solid var(--nivora-primary-border);
+}
+
+/* ==========================================================================
+   STICKY PUBLIC NAVBAR
+   ========================================================================== */
+
+.nivora-navbar {
+  position: sticky;
+  top: 0;
+  z-index: 1000;
+  background-color: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--nivora-border);
+}
+
+.nivora-navbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--navbar-height);
+  gap: 20px;
+}
+
+.nivora-nav-brand {
+  text-decoration: none;
+  flex-shrink: 0;
+}
+
+.nivora-nav-desktop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nivora-nav-list {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  gap: 4px;
+}
+
+.nivora-nav-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 0.92rem;
+  font-weight: var(--weight-medium);
+  color: var(--nivora-text-secondary);
+  text-decoration: none;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.nivora-nav-link:hover {
+  color: var(--nivora-text-primary);
+  background-color: var(--nivora-bg-subtle);
+}
+
+.nivora-nav-link.active {
+  color: var(--nivora-primary);
+  background-color: var(--nivora-primary-light);
+  font-weight: var(--weight-semibold);
+}
+
+.nivora-nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: 12px;
+}
+
+.nivora-nav-cta {
+  min-height: 40px;
+  padding: 0 18px;
+  font-size: 0.9rem;
+}
+
+.nivora-mobile-toggle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--nivora-border);
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  color: var(--nivora-text-primary);
+  font-size: 1.3rem;
+  cursor: pointer;
+}
+
+.nivora-mobile-drawer {
+  display: none;
+  border-top: 1px solid var(--nivora-border);
+  background: #ffffff;
+  padding: 12px 24px 20px;
+}
+
+.nivora-mobile-drawer.open {
+  display: block;
+}
+
+.nivora-mobile-nav-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nivora-mobile-nav-list .nivora-nav-link {
+  width: 100%;
+  padding: 10px 12px;
+}
+
+/* ==========================================================================
+   HOMEPAGE SECTIONS
+   ========================================================================== */
+
+.nivora-hero {
+  padding: 72px 0 64px;
+  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+  border-bottom: 1px solid var(--nivora-border);
+}
+
+.nivora-hero-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 52px;
+  align-items: center;
+}
+
+.nivora-hero-title {
+  font-size: var(--text-page-title);
+  font-weight: var(--weight-bold);
+  color: var(--nivora-text-primary);
+  line-height: 1.18;
+  letter-spacing: -0.025em;
+  margin: 0 0 18px;
+}
+
+.nivora-hero-subtitle {
+  font-size: 1.08rem;
+  color: var(--nivora-text-secondary);
+  line-height: 1.65;
+  margin: 0 0 28px;
+  max-width: 540px;
+}
+
+.nivora-hero-cta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.nivora-hero-trust-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  font-size: 0.84rem;
+  color: var(--nivora-text-muted);
+}
+
+.nivora-hero-trust-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nivora-hero-trust-item i {
+  color: var(--nivora-success);
+}
+
+.nivora-hero-media {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.nivora-hero-illustration {
+  width: 100%;
+  max-width: 520px;
+  max-height: 390px;
+  object-fit: contain;
+  display: block;
+}
+
+/* Two-Column Content Grids */
+.nivora-split-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 56px;
+  align-items: center;
+}
+
+.nivora-split-media {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.nivora-split-img {
+  width: 100%;
+  max-width: 460px;
+  max-height: 360px;
+  object-fit: contain;
+  display: block;
+}
+
+/* Feature Cards Grid */
+.nivora-card-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 20px;
+}
+
+.nivora-card-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 24px;
+}
+
+.nivora-card-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 24px;
+}
+
+.nivora-feature-icon-box {
+  width: 42px;
+  height: 42px;
+  border-radius: var(--radius-sm);
+  background: var(--nivora-primary-light);
+  color: var(--nivora-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.2rem;
+  margin-bottom: 14px;
+}
+
+.nivora-card h3 {
+  font-size: var(--text-card-title);
+  font-weight: var(--weight-semibold);
+  color: var(--nivora-text-primary);
+  margin: 0 0 8px;
+}
+
+.nivora-card p {
+  font-size: var(--text-secondary);
+  color: var(--nivora-text-secondary);
+  margin: 0;
+  line-height: 1.6;
+}
+
+/* Pillar list on Homepage Stats */
+.nivora-pillar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.nivora-pillar-item h3 {
+  font-size: 1.06rem;
+  font-weight: var(--weight-semibold);
+  color: var(--nivora-text-primary);
+  margin: 0 0 6px;
+}
+
+.nivora-pillar-item p {
+  font-size: var(--text-body);
+  color: var(--nivora-text-secondary);
+  margin: 0;
+  line-height: 1.6;
+}
+
+/* Pricing Highlights */
+.nivora-metric-box {
+  background: #ffffff;
+  border: 1px solid var(--nivora-border);
+  border-radius: var(--radius-md);
+  padding: 28px 24px;
+  text-align: center;
+  box-shadow: var(--shadow-xs);
+}
+
+.nivora-metric-value {
+  font-size: 2.2rem;
+  font-weight: var(--weight-bold);
+  color: var(--nivora-primary);
+  line-height: 1.15;
+  margin-bottom: 8px;
+}
+
+.nivora-metric-label {
+  font-size: 0.95rem;
+  font-weight: var(--weight-semibold);
+  color: var(--nivora-text-primary);
+  margin-bottom: 6px;
+}
+
+.nivora-metric-caption {
+  font-size: 0.85rem;
+  color: var(--nivora-text-secondary);
+  margin: 0;
+}
+
+/* CTA Banner (OpenAccount) */
+.nivora-cta-banner {
+  background: linear-gradient(135deg, #eff6ff 0%, #f8fafc 100%);
+  border: 1px solid var(--nivora-primary-border);
+  border-radius: var(--radius-lg);
+  padding: 48px 32px;
+  text-align: center;
+}
+
+.nivora-cta-banner h2 {
+  font-size: var(--text-section-title);
+  font-weight: var(--weight-semibold);
+  color: var(--nivora-text-primary);
+  margin: 0 0 12px;
+}
+
+.nivora-cta-banner p {
+  font-size: var(--text-lead);
+  color: var(--nivora-text-secondary);
+  max-width: 600px;
+  margin: 0 auto 24px;
+}
+
+/* ==========================================================================
+   ABOUT, PRODUCTS, PRICING & SUPPORT PAGES
+   ========================================================================== */
+
+.nivora-page-banner {
+  padding: 64px 0 52px;
+  text-align: center;
+  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+  border-bottom: 1px solid var(--nivora-border);
+}
+
+.nivora-page-banner h1 {
+  font-size: var(--text-page-title);
+  font-weight: var(--weight-bold);
+  color: var(--nivora-text-primary);
+  letter-spacing: -0.02em;
+  max-width: 780px;
+  margin: 0 auto 14px;
+  line-height: 1.2;
+}
+
+.nivora-page-banner p {
+  font-size: var(--text-lead);
+  color: var(--nivora-text-secondary);
+  max-width: 660px;
+  margin: 0 auto;
+  line-height: 1.65;
+}
+
+.nivora-team-avatar {
+  width: 210px;
+  height: 210px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 4px solid #ffffff;
+  box-shadow: var(--shadow-md);
+  display: block;
+  margin: 0 auto 20px;
+}
+
+.nivora-product-row {
+  padding: 56px 0;
+  border-bottom: 1px solid var(--nivora-border);
+}
+
+.nivora-product-row:last-child {
+  border-bottom: none;
+}
+
+.nivora-product-illustration {
+  width: 100%;
+  max-width: 400px;
+  max-height: 300px;
+  object-fit: contain;
+  display: block;
+  margin: 0 auto;
+}
+
+.nivora-check-list {
+  list-style: none;
+  padding: 0;
+  margin: 16px 0 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nivora-check-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: var(--text-body);
+  color: var(--nivora-text-secondary);
+}
+
+.nivora-check-list li i {
+  color: var(--nivora-success);
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+/* Support Hero & Search */
+.nivora-support-hero {
+  background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 60%, #0284c7 100%);
+  color: #ffffff;
+  padding: 56px 0;
+}
+
+.nivora-support-hero h1 {
+  font-size: var(--text-page-title);
+  font-weight: var(--weight-bold);
+  margin: 0 0 12px;
+  color: #ffffff;
+}
+
+.nivora-support-hero p {
+  font-size: var(--text-lead);
+  color: rgba(255, 255, 255, 0.9);
+  margin: 0 0 24px;
+  max-width: 620px;
+}
+
+.nivora-support-search-wrap {
+  position: relative;
+  max-width: 600px;
+}
+
+.nivora-support-search-icon {
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--nivora-text-muted);
+  font-size: 1.05rem;
+  pointer-events: none;
+}
+
+.nivora-support-search-input {
+  width: 100%;
+  height: 50px;
+  padding: 0 18px 0 46px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  font-size: 0.96rem;
+  color: var(--nivora-text-primary);
+  background: #ffffff;
+  box-shadow: var(--shadow-sm);
+}
+
+.nivora-support-search-input:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.35);
+}
+
+.nivora-support-quick-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.nivora-support-tag-btn {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: var(--radius-pill);
+  padding: 5px 12px;
+  font-size: 0.8rem;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.nivora-support-tag-btn:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* ==========================================================================
+   FOOTER
+   ========================================================================== */
+
+.nivora-footer {
+  background-color: var(--nivora-bg-subtle);
+  border-top: 1px solid var(--nivora-border);
+  padding: 56px 0 40px;
+  margin-top: 40px;
+}
+
+.nivora-footer-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr 1fr;
+  gap: 40px;
+  margin-bottom: 36px;
+}
+
+.nivora-footer-desc {
+  font-size: 0.88rem;
+  color: var(--nivora-text-secondary);
+  margin: 14px 0 12px;
+  max-width: 310px;
+  line-height: 1.6;
+}
+
+.nivora-footer-copy {
+  font-size: 0.8rem;
+  color: var(--nivora-text-muted);
+  margin: 0;
+}
+
+.nivora-footer-col h3 {
+  font-size: 0.86rem;
+  font-weight: var(--weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--nivora-text-primary);
+  margin: 0 0 14px;
+}
+
+.nivora-footer-links {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nivora-footer-links a {
+  font-size: 0.88rem;
+  color: var(--nivora-text-secondary);
+  text-decoration: none;
+}
+
+.nivora-footer-links a:hover {
+  color: var(--nivora-primary);
+  text-decoration: underline;
+}
+
+.nivora-footer-disclaimer {
+  border-top: 1px solid var(--nivora-border);
+  padding-top: 22px;
+  font-size: 0.8rem;
+  color: var(--nivora-text-muted);
+  line-height: 1.65;
+}
+
+.nivora-footer-disclaimer p {
+  margin: 0 0 8px;
+}
+
+.nivora-footer-disclaimer p:last-child {
+  margin-bottom: 0;
+}
+
+/* ==========================================================================
+   RESPONSIVE BREAKPOINTS (1920 -> 1440 -> 1024 -> 768 -> 430 -> 360)
+   ========================================================================== */
+
+@media (max-width: 1024px) {
+  .nivora-card-grid-4 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .nivora-hero-grid,
+  .nivora-split-grid {
+    gap: 36px;
+  }
+
+  .nivora-footer-grid {
+    grid-template-columns: 1.3fr 1fr 1fr;
+  }
+}
+
+@media (max-width: 860px) {
+  .nivora-nav-desktop {
+    display: none;
+  }
+
+  .nivora-mobile-toggle {
+    display: inline-flex;
+  }
+
+  .nivora-hero-grid,
+  .nivora-split-grid,
+  .nivora-card-grid-3,
+  .nivora-card-grid-2 {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+
+  .nivora-hero {
+    padding: 48px 0 44px;
+  }
+
+  .nivora-page-section,
+  .nivora-page-section-subtle {
+    padding: 52px 0;
+  }
+
+  .nivora-footer-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 28px;
+  }
+}
+
+@media (max-width: 576px) {
+  .nivora-container {
+    padding: 0 16px;
+  }
+
+  .nivora-card-grid-4,
+  .nivora-footer-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .nivora-hero-cta-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .nivora-hero-cta-row .nivora-btn {
+    width: 100%;
+  }
+
+  .nivora-cta-banner {
+    padding: 36px 20px;
+  }
+
+  .nivora-team-avatar {
+    width: 168px;
+    height: 168px;
+  }
 }

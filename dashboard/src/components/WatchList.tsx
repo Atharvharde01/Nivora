@@ -22,8 +22,9 @@ import {
   Add,
   Check,
   DeleteOutline,
+  MoreVert,
 } from "@mui/icons-material";
-import { Tooltip, Grow } from "@mui/material";
+import { Menu as MuiMenu, MenuItem, Divider } from "@mui/material";
 import { useMarket, SelectedInstrument } from "../context/MarketContext";
 import { useAuth } from "../context/AuthContext";
 import { WatchlistApi, InstrumentsApi } from "../api/client";
@@ -97,7 +98,12 @@ const computeQuoteMetrics = (
   return { hasPrice, priceRupees, prevCloseRupees, diff, pct };
 };
 
-export const WatchList: React.FC = () => {
+export interface WatchListProps {
+  /** Tracks responsive mobile Marketwatch drawer state so open item menus close cleanly when drawer collapses. */
+  isDrawerOpen?: boolean;
+}
+
+export const WatchList: React.FC<WatchListProps> = ({ isDrawerOpen }) => {
   const {
     selectedInstrument,
     selectInstrument,
@@ -121,6 +127,59 @@ export const WatchList: React.FC = () => {
   // Watchlist & pagination state
   const [remoteWatchlist, setRemoteWatchlist] = useState<WatchlistItemDto[]>([]);
   const [activeTab, setActiveTab] = useState<number>(1);
+
+  // Properly anchored row action menu state (always tied to a connected HTMLElement in layout)
+  const [actionMenuState, setActionMenuState] = useState<{
+    anchorEl: HTMLElement;
+    instrumentId: string;
+  } | null>(null);
+
+  const closeActionMenu = useCallback(() => {
+    setActionMenuState(null);
+  }, []);
+
+  const handleOpenActionMenu = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>, instrumentId: string) => {
+      event.stopPropagation();
+      const triggerEl = event.currentTarget;
+      if (!triggerEl || !triggerEl.isConnected) {
+        return;
+      }
+      setActionMenuState((prev) =>
+        prev && prev.instrumentId === instrumentId
+          ? null
+          : { anchorEl: triggerEl, instrumentId }
+      );
+    },
+    []
+  );
+
+  // Close row action menu if responsive drawer collapses from open -> closed
+  const prevDrawerOpenRef = useRef<boolean | undefined>(isDrawerOpen);
+  useEffect(() => {
+    if (prevDrawerOpenRef.current === true && isDrawerOpen === false) {
+      setActionMenuState(null);
+    }
+    prevDrawerOpenRef.current = isDrawerOpen;
+  }, [isDrawerOpen]);
+
+  // Close row action menu on viewport resize, pagination change, auth switch, or search open
+  useEffect(() => {
+    if (!actionMenuState) {
+      return;
+    }
+    const handleResize = () => {
+      setActionMenuState(null);
+    };
+    window.addEventListener("resize", handleResize);
+    return () => {
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [actionMenuState]);
+
+  useEffect(() => {
+    setActionMenuState(null);
+  }, [activeTab, token]);
 
   // Concurrency & mutation locking
   const isMutatingRef = useRef<boolean>(false);
@@ -673,6 +732,34 @@ export const WatchList: React.FC = () => {
 
   const isSearchPanelOpen = searchQuery.trim().length > 0;
 
+  // Close row action menu if search overlay opens or the targeted item is no longer visible on the current page
+  const activeMenuFullIndex = actionMenuState
+    ? remoteWatchlist.findIndex((w) => w.instrumentId === actionMenuState.instrumentId)
+    : -1;
+  const activeMenuItem =
+    activeMenuFullIndex >= pageStartIndex &&
+    activeMenuFullIndex < pageStartIndex + PAGE_SIZE
+      ? remoteWatchlist[activeMenuFullIndex]
+      : null;
+
+  useEffect(() => {
+    if (
+      actionMenuState &&
+      (isSearchPanelOpen || !activeMenuItem || !actionMenuState.anchorEl.isConnected)
+    ) {
+      setActionMenuState(null);
+    }
+  }, [actionMenuState, isSearchPanelOpen, activeMenuItem]);
+
+  const validMenuAnchorEl =
+    actionMenuState &&
+    !isSearchPanelOpen &&
+    activeMenuItem &&
+    actionMenuState.anchorEl.isConnected
+      ? actionMenuState.anchorEl
+      : null;
+  const isActionMenuOpen = Boolean(validMenuAnchorEl && activeMenuItem);
+
   return (
     <aside className="watchlist-container" aria-label="Marketwatch">
       {/* PINNED SYNTHETIC INDICES SECTION */}
@@ -805,24 +892,23 @@ export const WatchList: React.FC = () => {
                           </div>
                         )}
 
-                        <Tooltip title="View Chart in Workspace" arrow>
-                          <button
-                            type="button"
-                            className="btn-search-chart"
-                            onClick={() =>
-                              handleSelectEquity(
-                                item._id,
-                                item.symbol,
-                                item.name,
-                                item.exchange,
-                                item.lastPricePaise
-                              )
-                            }
-                            aria-label={`View ${item.symbol} chart`}
-                          >
-                            <ShowChart sx={{ fontSize: 16 }} />
-                          </button>
-                        </Tooltip>
+                        <button
+                          type="button"
+                          className="btn-search-chart"
+                          title="View Chart in Workspace"
+                          onClick={() =>
+                            handleSelectEquity(
+                              item._id,
+                              item.symbol,
+                              item.name,
+                              item.exchange,
+                              item.lastPricePaise
+                            )
+                          }
+                          aria-label={`View ${item.symbol} chart`}
+                        >
+                          <ShowChart sx={{ fontSize: 16 }} />
+                        </button>
 
                         {isAdded ? (
                           <button
@@ -923,11 +1009,13 @@ export const WatchList: React.FC = () => {
                       <span className="item-symbol">{item.symbol}</span>
                       <span className="item-exchange">{item.exchange}</span>
                       {quote?.isStale && (
-                        <Tooltip title="Market quote is stale" arrow>
-                          <span className="badge-stale" aria-label="Stale quote">
-                            STALE
-                          </span>
-                        </Tooltip>
+                        <span
+                          className="badge-stale"
+                          title="Market quote is stale"
+                          aria-label="Stale quote"
+                        >
+                          STALE
+                        </span>
                       )}
                     </div>
 
@@ -954,111 +1042,119 @@ export const WatchList: React.FC = () => {
                       <span className="item-price">
                         {hasPrice ? `₹${formatRupees(priceRupees!)}` : "—"}
                       </span>
+
+                      <button
+                        type="button"
+                        className="btn-row-menu"
+                        onClick={(e) => handleOpenActionMenu(e, item.instrumentId)}
+                        aria-label={`More actions for ${item.symbol}`}
+                        aria-haspopup="menu"
+                        aria-expanded={
+                          Boolean(
+                            actionMenuState &&
+                              actionMenuState.instrumentId === item.instrumentId &&
+                              actionMenuState.anchorEl.isConnected
+                          )
+                        }
+                        title={`More actions for ${item.symbol}`}
+                      >
+                        <MoreVert sx={{ fontSize: 16 }} />
+                      </button>
                     </div>
                   </div>
 
-                  {/* HOVER & REORDER ACTIONS */}
+                  {/* DESKTOP HOVER & KEYBOARD QUICK ACTIONS (kept in layout via opacity/visibility, never display:none) */}
                   <div className="row-hover-actions" onClick={(e) => e.stopPropagation()}>
                     {/* Reorder controls */}
                     <div className="reorder-action-group">
-                      <Tooltip title="Move up" arrow TransitionComponent={Grow}>
-                        <span>
-                          <button
-                            type="button"
-                            className="btn-reorder"
-                            disabled={isFirst || remoteWatchlist.length < 2 || isMutating}
-                            onClick={() => handleReorder(fullIndex, fullIndex - 1)}
-                            aria-label={`Move ${item.symbol} up`}
-                          >
-                            <KeyboardArrowUp sx={{ fontSize: 16 }} />
-                          </button>
-                        </span>
-                      </Tooltip>
-                      <Tooltip title="Move down" arrow TransitionComponent={Grow}>
-                        <span>
-                          <button
-                            type="button"
-                            className="btn-reorder"
-                            disabled={isLast || remoteWatchlist.length < 2 || isMutating}
-                            onClick={() => handleReorder(fullIndex, fullIndex + 1)}
-                            aria-label={`Move ${item.symbol} down`}
-                          >
-                            <KeyboardArrowDown sx={{ fontSize: 16 }} />
-                          </button>
-                        </span>
-                      </Tooltip>
+                      <button
+                        type="button"
+                        className="btn-reorder"
+                        disabled={isFirst || remoteWatchlist.length < 2 || isMutating}
+                        onClick={() => handleReorder(fullIndex, fullIndex - 1)}
+                        title="Move up"
+                        aria-label={`Move ${item.symbol} up`}
+                      >
+                        <KeyboardArrowUp sx={{ fontSize: 16 }} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-reorder"
+                        disabled={isLast || remoteWatchlist.length < 2 || isMutating}
+                        onClick={() => handleReorder(fullIndex, fullIndex + 1)}
+                        title="Move down"
+                        aria-label={`Move ${item.symbol} down`}
+                      >
+                        <KeyboardArrowDown sx={{ fontSize: 16 }} />
+                      </button>
                     </div>
 
-                    <Tooltip title="Buy (B)" arrow TransitionComponent={Grow}>
-                      <button
-                        type="button"
-                        className="btn-action btn-buy"
-                        onClick={() =>
-                          openBuyWindow({
-                            symbol: item.symbol,
-                            name: item.name,
-                            type: "equity",
-                            exchange: (item.exchange as "NSE" | "BSE") || "NSE",
-                            instrumentId: item.instrumentId,
-                            lastPricePaise: quote?.lastPricePaise,
-                          })
-                        }
-                      >
-                        B
-                      </button>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      className="btn-action btn-buy"
+                      title="Buy (B)"
+                      onClick={() =>
+                        openBuyWindow({
+                          symbol: item.symbol,
+                          name: item.name,
+                          type: "equity",
+                          exchange: (item.exchange as "NSE" | "BSE") || "NSE",
+                          instrumentId: item.instrumentId,
+                          lastPricePaise: quote?.lastPricePaise,
+                        })
+                      }
+                    >
+                      B
+                    </button>
 
-                    <Tooltip title="Sell (S)" arrow TransitionComponent={Grow}>
-                      <button
-                        type="button"
-                        className="btn-action btn-sell"
-                        onClick={() =>
-                          openSellWindow({
-                            symbol: item.symbol,
-                            name: item.name,
-                            type: "equity",
-                            exchange: (item.exchange as "NSE" | "BSE") || "NSE",
-                            instrumentId: item.instrumentId,
-                            lastPricePaise: quote?.lastPricePaise,
-                          })
-                        }
-                      >
-                        S
-                      </button>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      className="btn-action btn-sell"
+                      title="Sell (S)"
+                      onClick={() =>
+                        openSellWindow({
+                          symbol: item.symbol,
+                          name: item.name,
+                          type: "equity",
+                          exchange: (item.exchange as "NSE" | "BSE") || "NSE",
+                          instrumentId: item.instrumentId,
+                          lastPricePaise: quote?.lastPricePaise,
+                        })
+                      }
+                    >
+                      S
+                    </button>
 
-                    <Tooltip title="View Chart" arrow TransitionComponent={Grow}>
-                      <button
-                        type="button"
-                        className="btn-action btn-chart"
-                        onClick={() =>
-                          handleSelectEquity(
-                            item.instrumentId,
-                            item.symbol,
-                            item.name,
-                            (item.exchange as "NSE" | "BSE") || "NSE",
-                            quote?.lastPricePaise
-                          )
-                        }
-                        aria-label={`View ${item.symbol} chart`}
-                      >
-                        <ShowChart sx={{ fontSize: 16 }} />
-                      </button>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      className="btn-action btn-chart"
+                      title="View Chart"
+                      onClick={() =>
+                        handleSelectEquity(
+                          item.instrumentId,
+                          item.symbol,
+                          item.name,
+                          (item.exchange as "NSE" | "BSE") || "NSE",
+                          quote?.lastPricePaise
+                        )
+                      }
+                      aria-label={`View ${item.symbol} chart`}
+                    >
+                      <ShowChart sx={{ fontSize: 16 }} />
+                    </button>
 
-                    <Tooltip title="Remove from Watchlist" arrow TransitionComponent={Grow}>
-                      <button
-                        type="button"
-                        className="btn-remove-watchlist"
-                        disabled={isMutating}
-                        onClick={() =>
-                          handleRemoveFromWatchlist(item.instrumentId, item.symbol)
-                        }
-                        aria-label={`Remove ${item.symbol} from watchlist`}
-                      >
-                        <DeleteOutline sx={{ fontSize: 16 }} />
-                      </button>
-                    </Tooltip>
+                    <button
+                      type="button"
+                      className="btn-remove-watchlist"
+                      disabled={isMutating}
+                      title="Remove from Watchlist"
+                      onClick={() =>
+                        handleRemoveFromWatchlist(item.instrumentId, item.symbol)
+                      }
+                      aria-label={`Remove ${item.symbol} from watchlist`}
+                    >
+                      <DeleteOutline sx={{ fontSize: 16 }} />
+                    </button>
                   </div>
                 </li>
               );
@@ -1099,6 +1195,118 @@ export const WatchList: React.FC = () => {
           })}
         </div>
       </div>
+
+      {/* PROPERLY ANCHORED ROW ACTIONS MENU (STABLE ON DESKTOP & MOBILE DRAWER) */}
+      <MuiMenu
+        anchorEl={validMenuAnchorEl}
+        open={isActionMenuOpen}
+        onClose={closeActionMenu}
+        anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+        transformOrigin={{ vertical: "top", horizontal: "right" }}
+        MenuListProps={{
+          dense: true,
+          "aria-label": activeMenuItem
+            ? `${activeMenuItem.symbol} actions`
+            : "Watchlist item actions",
+        }}
+      >
+        {activeMenuItem && (
+          <MenuItem
+            onClick={() => {
+              const target = activeMenuItem;
+              closeActionMenu();
+              openBuyWindow({
+                symbol: target.symbol,
+                name: target.name,
+                type: "equity",
+                exchange: (target.exchange as "NSE" | "BSE") || "NSE",
+                instrumentId: target.instrumentId,
+                lastPricePaise: target.quote?.lastPricePaise,
+              });
+            }}
+          >
+            Buy {activeMenuItem.symbol}
+          </MenuItem>
+        )}
+        {activeMenuItem && (
+          <MenuItem
+            onClick={() => {
+              const target = activeMenuItem;
+              closeActionMenu();
+              openSellWindow({
+                symbol: target.symbol,
+                name: target.name,
+                type: "equity",
+                exchange: (target.exchange as "NSE" | "BSE") || "NSE",
+                instrumentId: target.instrumentId,
+                lastPricePaise: target.quote?.lastPricePaise,
+              });
+            }}
+          >
+            Sell {activeMenuItem.symbol}
+          </MenuItem>
+        )}
+        {activeMenuItem && (
+          <MenuItem
+            onClick={() => {
+              const target = activeMenuItem;
+              closeActionMenu();
+              handleSelectEquity(
+                target.instrumentId,
+                target.symbol,
+                target.name,
+                (target.exchange as "NSE" | "BSE") || "NSE",
+                target.quote?.lastPricePaise
+              );
+            }}
+          >
+            View Chart
+          </MenuItem>
+        )}
+        {activeMenuItem && <Divider />}
+        {activeMenuItem && (
+          <MenuItem
+            disabled={activeMenuFullIndex <= 0 || remoteWatchlist.length < 2 || isMutating}
+            onClick={() => {
+              const fromIdx = activeMenuFullIndex;
+              closeActionMenu();
+              void handleReorder(fromIdx, fromIdx - 1);
+            }}
+          >
+            Move Up
+          </MenuItem>
+        )}
+        {activeMenuItem && (
+          <MenuItem
+            disabled={
+              activeMenuFullIndex < 0 ||
+              activeMenuFullIndex >= remoteWatchlist.length - 1 ||
+              remoteWatchlist.length < 2 ||
+              isMutating
+            }
+            onClick={() => {
+              const fromIdx = activeMenuFullIndex;
+              closeActionMenu();
+              void handleReorder(fromIdx, fromIdx + 1);
+            }}
+          >
+            Move Down
+          </MenuItem>
+        )}
+        {activeMenuItem && (
+          <MenuItem
+            disabled={isMutating}
+            sx={{ color: "#dc2626" }}
+            onClick={() => {
+              const target = activeMenuItem;
+              closeActionMenu();
+              void handleRemoveFromWatchlist(target.instrumentId, target.symbol);
+            }}
+          >
+            Remove from Watchlist
+          </MenuItem>
+        )}
+      </MuiMenu>
     </aside>
   );
 };

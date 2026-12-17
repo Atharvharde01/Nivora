@@ -86,7 +86,11 @@ export class MongooseMarketSimulationRepository
   public async findAllInstruments(options?: {
     session?: ClientSession;
   }): Promise<readonly SimulatableInstrumentRecord[]> {
-    const query = InstrumentModel.find({}).sort({ symbol: 1, _id: 1 });
+    const query = InstrumentModel.find({})
+      .select(
+        "_id symbol name exchange isTradable lastPricePaise bidPricePaise askPricePaise previousClosePaise isStarterWatchlist priceUpdatedAt"
+      )
+      .sort({ symbol: 1, _id: 1 });
     if (options?.session) {
       query.session(options.session);
     }
@@ -120,7 +124,7 @@ export class MongooseMarketSimulationRepository
 
     const result = await InstrumentModel.bulkWrite(bulkOps, {
       session: options?.session,
-      ordered: true,
+      ordered: false,
     });
 
     return {
@@ -179,14 +183,18 @@ export class MongooseMarketSimulationRepository
 
     await MarketCandleModel.bulkWrite(bulkOps, {
       session: options?.session,
-      ordered: true,
+      ordered: false,
     });
   }
 
   public async findAllMarketIndices(options?: {
     session?: ClientSession;
   }): Promise<readonly SimulatableMarketIndexRecord[]> {
-    const query = MarketIndexModel.find({}).sort({ symbol: 1, _id: 1 });
+    const query = MarketIndexModel.find({})
+      .select(
+        "_id symbol currentValue baseValue previousCloseValue constituents valueUpdatedAt"
+      )
+      .sort({ symbol: 1, _id: 1 });
     if (options?.session) {
       query.session(options.session);
     }
@@ -217,7 +225,7 @@ export class MongooseMarketSimulationRepository
 
     const result = await MarketIndexModel.bulkWrite(bulkOps, {
       session: options?.session,
-      ordered: true,
+      ordered: false,
     });
 
     return {
@@ -276,7 +284,7 @@ export class MongooseMarketSimulationRepository
 
     await MarketIndexCandleModel.bulkWrite(bulkOps, {
       session: options?.session,
-      ordered: true,
+      ordered: false,
     });
   }
 }

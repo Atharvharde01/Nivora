@@ -73,11 +73,41 @@ export interface DbInitResult {
   readonly collectionReports: readonly CollectionAuditReport[];
 }
 
+export type AllowedInitTargetDb = "Nivora" | "nivora_staging";
+
+const ALLOWED_INIT_TARGET_DBS: ReadonlySet<string> = new Set<AllowedInitTargetDb>([
+  "Nivora",
+  "nivora_staging",
+]);
+
+/**
+ * Parses an optional `--target-db=<name>` CLI flag.
+ * Defaults strictly to `"Nivora"`. Only `"Nivora"` and `"nivora_staging"` are permitted;
+ * production (`nivora_prod`), legacy (`zerodha`), and temporary (`test`) databases are always rejected.
+ */
+export function parseTargetDbCliArg(
+  argv: readonly string[]
+): AllowedInitTargetDb {
+  const rawArg = argv.find((arg) => arg.startsWith("--target-db="));
+  if (!rawArg) {
+    return "Nivora";
+  }
+  const value = rawArg.slice("--target-db=".length).trim();
+  if (!ALLOWED_INIT_TARGET_DBS.has(value)) {
+    throw new Error(
+      `PREFLIGHT_TARGET_SAFETY_FAILED: Unsupported --target-db='${value}'. Allowed targets are strictly 'Nivora' or 'nivora_staging'.`
+    );
+  }
+  return value as AllowedInitTargetDb;
+}
+
 export async function runDatabaseInitialization(options: {
   config?: EnvConfig;
+  targetDb?: AllowedInitTargetDb;
   requireStrictRole?: boolean;
   verbose?: boolean;
 } = {}): Promise<DbInitResult> {
+  const targetDb: AllowedInitTargetDb = options.targetDb ?? "Nivora";
   const requireStrictRole = options.requireStrictRole ?? true;
   const verbose = options.verbose ?? true;
 
@@ -102,17 +132,33 @@ export async function runDatabaseInitialization(options: {
     }
   }
 
-  if (config.nodeEnv !== "development") {
+  if (!ALLOWED_INIT_TARGET_DBS.has(targetDb)) {
+    throw new Error(
+      `PREFLIGHT_TARGET_SAFETY_FAILED: Unsupported targetDb '${String(targetDb)}'. Allowed targets are strictly 'Nivora' or 'nivora_staging'.`
+    );
+  }
+
+  if (targetDb === "Nivora" && config.nodeEnv !== "development") {
     throw new Error(
       `PREFLIGHT_TARGET_SAFETY_FAILED: NODE_ENV must be 'development'. Current value: '${config.nodeEnv}'. Production initialization requires explicit migration runbooks.`
     );
   }
 
+  if (
+    targetDb === "nivora_staging" &&
+    config.nodeEnv !== "development" &&
+    config.nodeEnv !== "production"
+  ) {
+    throw new Error(
+      `PREFLIGHT_TARGET_SAFETY_FAILED: Staging database initialization requires NODE_ENV 'development' or 'production'. Got '${config.nodeEnv}'.`
+    );
+  }
+
   const url = new URL(config.mongoUrl);
   const targetDbFromUri = url.pathname.replace(/^\//, "");
-  if (targetDbFromUri !== "Nivora") {
+  if (targetDbFromUri !== targetDb) {
     throw new Error(
-      `PREFLIGHT_TARGET_SAFETY_FAILED: MONGO_URL database path must be exactly '/Nivora'. Got: '/${targetDbFromUri}'.`
+      `PREFLIGHT_TARGET_SAFETY_FAILED: MONGO_URL database path must be exactly '/${targetDb}'. Got: '/${targetDbFromUri}'.`
     );
   }
 
@@ -134,10 +180,10 @@ export async function runDatabaseInitialization(options: {
 
   // 2. DATABASE NAME & ISOLATION CHECKS
   const activeDbName = db.databaseName;
-  if (activeDbName !== "Nivora") {
+  if (activeDbName !== targetDb) {
     await mongoose.disconnect();
     throw new Error(
-      `PREFLIGHT_TARGET_SAFETY_FAILED: Active database is '${activeDbName}', expected strictly 'Nivora'.`
+      `PREFLIGHT_TARGET_SAFETY_FAILED: Active database is '${activeDbName}', expected strictly '${targetDb}'.`
     );
   }
 
@@ -198,22 +244,21 @@ export async function runDatabaseInitialization(options: {
   log(`Authenticated User: ${authenticatedUser} | Roles: [${authenticatedRoles.join(", ")}]`);
 
   if (requireStrictRole) {
-    // Check if role is strictly readWrite on Nivora
-    const hasStrictNivoraRole = authenticatedRoles.some(
-      (r) => r === "readWrite@Nivora" || r === "readWrite@admin"
+    const expectedRole = `readWrite@${targetDb}`;
+    const hasStrictTargetRole = authenticatedRoles.some(
+      (r) => r === expectedRole || (targetDb === "Nivora" && r === "readWrite@admin")
     );
     const hasAdminOrBroadRole = authenticatedRoles.some(
       (r) => r.includes("admin") || r.includes("AnyDatabase") || r.includes("root")
     );
 
-    if (hasAdminOrBroadRole || !hasStrictNivoraRole) {
-      // If user has readWriteAnyDatabase or atlasAdmin, warn or enforce based on requirements
-      if (hasAdminOrBroadRole && !authenticatedRoles.includes("readWrite@Nivora")) {
+    if (hasAdminOrBroadRole || !hasStrictTargetRole) {
+      if (hasAdminOrBroadRole || !authenticatedRoles.includes(expectedRole)) {
         await mongoose.disconnect();
         throw new Error(
           `PREFLIGHT_PERMISSION_CHECK_FAILED: The database user role is [${authenticatedRoles.join(
             ", "
-          )}]. The required application role is strictly 'readWrite@Nivora'. Please update the user permissions in MongoDB Atlas before proceeding.`
+          )}]. The required application role is strictly '${expectedRole}'. Please update the user permissions in MongoDB Atlas before proceeding.`
         );
       }
     }
@@ -321,7 +366,14 @@ if (
   (process.argv[1].endsWith("db-init.ts") || process.argv[1].endsWith("db-init.js"))
 ) {
   dotenv.config();
-  runDatabaseInitialization()
+  let targetDb: AllowedInitTargetDb;
+  try {
+    targetDb = parseTargetDbCliArg(process.argv.slice(2));
+  } catch (err: unknown) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+  runDatabaseInitialization({ targetDb })
     .then((result) => {
       console.log("FINAL INITIALIZATION SUMMARY:");
       console.log(JSON.stringify(result, null, 2));

@@ -1563,4 +1563,115 @@ describe("WatchList Component — Complete Marketwatch Test Suite", () => {
     const addBtn = screen.getByLabelText("Add LOCK_STK to watchlist");
     expect(addBtn).not.toBeDisabled();
   });
+
+  // ==================== PHASE 6.2 STABILIZATION: MUI ANCHOR & ROW ACTION MENU ====================
+
+  test("opens, closes, reopens row actions menu and closes cleanly when responsive drawer closes with zero MUI anchorEl warnings", async () => {
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+    jest.spyOn(WatchlistApi, "getWatchlist").mockResolvedValue({
+      success: true,
+      data: {
+        items: [
+          createMockWatchlistItem(1, "RELIANCE"),
+          createMockWatchlistItem(2, "TCS"),
+        ],
+        count: 2,
+      },
+    });
+    jest.spyOn(MarketApi, "getIndices").mockResolvedValue({
+      success: true,
+      data: { items: [mockNifty] },
+    });
+    jest.spyOn(InstrumentsApi, "getQuote").mockResolvedValue({
+      success: true,
+      data: {
+        quote: {
+          instrumentId: "inst-1",
+          symbol: "RELIANCE",
+          exchange: "NSE",
+          isTradable: true,
+          lastPricePaise: 255000,
+          bidPricePaise: 254950,
+          askPricePaise: 255050,
+          previousClosePaise: 250000,
+          priceUpdatedAt: "2026-11-18T10:00:00.000Z",
+          quoteSource: "SIMULATED",
+          quoteAgeMs: 1000,
+          isStale: false,
+        },
+      },
+    });
+
+    const DrawerHarness: React.FC = () => {
+      const [drawerOpen, setDrawerOpen] = React.useState(true);
+      return (
+        <BrowserRouter>
+          <AuthProvider autoBootstrap={false}>
+            <MarketProvider>
+              <AuthTrigger />
+              <button onClick={() => setDrawerOpen((p) => !p)}>
+                Toggle Drawer Harness
+              </button>
+              <WatchList isDrawerOpen={drawerOpen} />
+              <SelectedTester />
+            </MarketProvider>
+          </AuthProvider>
+        </BrowserRouter>
+      );
+    };
+
+    render(<DrawerHarness />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Login"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("More actions for RELIANCE")).toBeInTheDocument();
+    });
+
+    const trigger = screen.getByLabelText("More actions for RELIANCE");
+
+    // 1. Open menu
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menu", { name: "RELIANCE actions" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Buy RELIANCE" })).toBeInTheDocument();
+
+    // 2. Close menu via Escape
+    fireEvent.keyDown(screen.getByRole("menu", { name: "RELIANCE actions" }), {
+      key: "Escape",
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("menu", { name: "RELIANCE actions" })).not.toBeInTheDocument();
+    });
+
+    // 3. Reopen menu
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menu", { name: "RELIANCE actions" })).toBeInTheDocument();
+
+    // 4. Close responsive drawer while menu is open -> menu closes cleanly without invalid anchorEl
+    fireEvent.click(screen.getByText("Toggle Drawer Harness"));
+    await waitFor(() => {
+      expect(screen.queryByRole("menu", { name: "RELIANCE actions" })).not.toBeInTheDocument();
+    });
+
+    // 5. Reopen drawer & execute View Chart from row menu
+    fireEvent.click(screen.getByText("Toggle Drawer Harness"));
+    fireEvent.click(screen.getByLabelText("More actions for TCS"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "View Chart" }));
+    expect(screen.getByTestId("active-symbol")).toHaveTextContent("TCS");
+
+    const allLogs = [
+      ...errorSpy.mock.calls.map((c) => c.join(" ")),
+      ...warnSpy.mock.calls.map((c) => c.join(" ")),
+    ];
+    const anchorWarnings = allLogs.filter(
+      (msg) =>
+        msg.includes("anchorEl") ||
+        msg.includes("disabled `button` child to the Tooltip")
+    );
+    expect(anchorWarnings).toEqual([]);
+  });
 });

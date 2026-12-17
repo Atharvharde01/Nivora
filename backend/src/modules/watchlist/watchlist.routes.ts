@@ -6,6 +6,10 @@ import {
   instrumentIdParamsSchema,
   reorderWatchlistBodySchema,
 } from "../../shared/validation/schemas";
+import {
+  authenticatedReadRateLimiter,
+  watchlistMutationRateLimiter,
+} from "../../shared/security";
 
 export function createWatchlistRouter(
   controller: WatchlistController,
@@ -15,19 +19,22 @@ export function createWatchlistRouter(
 
   router.use(authMiddleware);
 
-  router.get("/", controller.getWatchlist);
+  router.get("/", authenticatedReadRateLimiter, controller.getWatchlist);
   router.post(
     "/items",
+    watchlistMutationRateLimiter,
     validateRequest({ body: addWatchlistItemBodySchema }),
     controller.addItem
   );
   router.delete(
     "/items/:instrumentId",
+    watchlistMutationRateLimiter,
     validateRequest({ params: instrumentIdParamsSchema }),
     controller.removeItem
   );
   router.patch(
     "/reorder",
+    watchlistMutationRateLimiter,
     validateRequest({ body: reorderWatchlistBodySchema }),
     controller.reorderWatchlist
   );

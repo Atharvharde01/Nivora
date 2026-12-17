@@ -17,6 +17,13 @@ import { AccountController } from "../modules/practice-accounts/account.controll
 import { createAccountRouter } from "../modules/practice-accounts/account.routes";
 import { MarketDataController } from "../modules/market-indices/market-data.controller";
 import { createMarketDataRouter } from "../modules/market-indices/market-data.routes";
+import { UserController } from "../modules/users/user.controller";
+import { createUserRouter } from "../modules/users/user.routes";
+import {
+  apiV1AuthFailureRateLimiter,
+  apiV1IpBurstCeilingRateLimiter,
+  marketDataReadRateLimiter,
+} from "../shared/security";
 
 export interface AppRouterDependencies {
   authDependencies: AuthRouterDependencies;
@@ -28,6 +35,7 @@ export interface AppRouterDependencies {
   portfolioController?: PortfolioController;
   tradeController?: TradeController;
   accountController?: AccountController;
+  userController?: UserController;
 }
 
 export function createAppRouter(dependencies: AppRouterDependencies): Router {
@@ -62,15 +70,22 @@ export function createAppRouter(dependencies: AppRouterDependencies): Router {
     dependencies.tradeController ?? new TradeController();
   const accountController =
     dependencies.accountController ?? new AccountController();
+  const userController = dependencies.userController ?? new UserController();
+
+  // Pre-auth IP safety guards on /api/v1/* (blocks unauthenticated 401/403 floods & extreme IP bursts)
+  apiV1Router.use(apiV1IpBurstCeilingRateLimiter);
+  apiV1Router.use(apiV1AuthFailureRateLimiter);
 
   apiV1Router.use(
     "/instruments",
     authMiddleware,
+    marketDataReadRateLimiter,
     createInstrumentRouter(instrumentController)
   );
   apiV1Router.use(
     "/market",
     authMiddleware,
+    marketDataReadRateLimiter,
     createMarketDataRouter(marketDataController)
   );
   apiV1Router.use(
@@ -93,6 +108,7 @@ export function createAppRouter(dependencies: AppRouterDependencies): Router {
     "/accounts",
     createAccountRouter(accountController, authMiddleware)
   );
+  apiV1Router.use("/users", createUserRouter(userController, authMiddleware));
 
   router.use("/api/v1", apiV1Router);
 

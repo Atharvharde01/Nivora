@@ -1,87 +1,82 @@
+/**
+ * NIVORA Products Page — Security & Platform Architecture Highlights
+ * Replaces third-party Zerodha partner grid with real implemented NIVORA platform modules.
+ */
+
 import React from "react";
+import { Link } from "react-router-dom";
+
+const PLATFORM_MODULES = [
+  {
+    icon: "bi-shield-check",
+    title: "Passwordless Email OTP",
+    description:
+      "Single-use 6-digit email verification codes with HMAC hashing, rate limiting, and zero password storage.",
+  },
+  {
+    icon: "bi-key",
+    title: "Rotating Session Cookies",
+    description:
+      "Short-lived in-memory JWT access tokens paired with HttpOnly rotating refresh cookies and CSRF validation.",
+  },
+  {
+    icon: "bi-person-badge",
+    title: "Profile & Display Name",
+    description:
+      "Manage your trader display name directly from the dashboard profile dialog with immediate session sync.",
+  },
+  {
+    icon: "bi-activity",
+    title: "24×7 Market Simulator",
+    description:
+      "Continuous synthetic price ticks and candle updates built on Asia/Kolkata trading-day boundaries.",
+  },
+  {
+    icon: "bi-journal-check",
+    title: "Immutable Cash Ledger",
+    description:
+      "Every credit, buy debit, and sell proceeds entry is recorded atomically in integer paise without float drift.",
+  },
+  {
+    icon: "bi-phone",
+    title: "Responsive Workspace",
+    description:
+      "Access Marketwatch, charts, trading dialogs, and portfolio views cleanly across desktop, tablet, and mobile.",
+  },
+] as const;
 
 function Universe(): JSX.Element {
   return (
-    <div className="container mt-5">
-      <div className="row text-center">
-        <p className="text-muted mb-4">
-          Want to know more about our technology stack? Check out the{" "}
-          <a
-            href="https://zerodha.tech"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ color: "#387ed1", textDecoration: "none" }}
-          >
-            Zerodha.tech
-          </a>{" "}
-          blog.
-        </p>
-        <h1 className="mb-3">The Zerodha Universe</h1>
-        <p className="text-muted mb-5">
-          Extend your trading and investment experience even further with our
-          partner platforms
-        </p>
+    <section className="nivora-page-section-subtle">
+      <div className="nivora-container">
+        <div className="nivora-section-header">
+          <h2>Built on a complete modern trading stack</h2>
+          <p>
+            Every layer of NIVORA — from authentication to ledger accounting —
+            is built to work together seamlessly.
+          </p>
+        </div>
 
-        <div className="col-4 p-3 mt-4">
-          <a href="https://www.smallcase.com" target="_blank" rel="noopener noreferrer">
-            <img src="media/images/smallcaseLogo.png" alt="smallcase" style={{ width: "50%" }} />
-          </a>
-          <p className="text-muted mt-3">
-            Thematic investing platform that helps you invest in diversified baskets of stocks and ETFs.
-          </p>
+        <div className="nivora-card-grid-3" style={{ marginBottom: 40 }}>
+          {PLATFORM_MODULES.map((mod) => (
+            <article key={mod.title} className="nivora-card">
+              <div className="nivora-feature-icon-box" aria-hidden="true">
+                <i className={`bi ${mod.icon}`} />
+              </div>
+              <h3>{mod.title}</h3>
+              <p>{mod.description}</p>
+            </article>
+          ))}
         </div>
-        <div className="col-4 p-3 mt-4">
-          <a href="https://streak.tech" target="_blank" rel="noopener noreferrer">
-            <img src="media/images/streakLogo.png" alt="streak" style={{ width: "50%" }} />
-          </a>
-          <p className="text-muted mt-3">
-            Systematic trading platform that allows you to create and backtest strategies without coding.
-          </p>
-        </div>
-        <div className="col-4 p-3 mt-4">
-          <a href="https://joinditto.in" target="_blank" rel="noopener noreferrer">
-            <img src="media/images/dittoLogo.png" alt="ditto" style={{ width: "50%" }} />
-          </a>
-          <p className="text-muted mt-3">
-            Personalized advice on life and health insurance. No spam and no mis-selling.
-          </p>
-        </div>
-        <div className="col-4 p-3 mt-5">
-          <a href="https://www.zerodhafundhouse.com" target="_blank" rel="noopener noreferrer">
-            <img src="media/images/zerodhaFundHouse.png" alt="zerodha fund house" style={{ width: "50%" }} />
-          </a>
-          <p className="text-muted mt-3">
-            Our asset management venture that is creating simple and transparent index funds to help you save for your goals.
-          </p>
-        </div>
-        <div className="col-4 p-3 mt-5">
-          <a href="https://sensibull.com" target="_blank" rel="noopener noreferrer">
-            <img src="media/images/sensibullLogo.svg" alt="sensibull" style={{ width: "50%" }} />
-          </a>
-          <p className="text-muted mt-3">
-            Options trading platform that lets you create strategies, analyze positions, and examine data points like open interest, FII/DII, and more.
-          </p>
-        </div>
-        <div className="col-4 p-3 mt-5">
-          <a href="https://www.goldenpi.com" target="_blank" rel="noopener noreferrer">
-            <img src="media/images/goldenpiLogo.png" alt="goldenpi" style={{ width: "50%" }} />
-          </a>
-          <p className="text-muted mt-3">Bonds trading platform</p>
-        </div>
-        <div className="col-12 mt-5 mb-5">
-          <a
-            href=""
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn btn-primary fs-5 px-4 py-2"
-          >
-            Sign up for free
-          </a>
+
+        <div style={{ textAlign: "center" }}>
+          <Link to="/signup" className="nivora-btn nivora-btn-primary nivora-btn-lg">
+            Start Trading for Free
+          </Link>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
 export default Universe;
-

@@ -1,60 +1,124 @@
+/**
+ * NIVORA About Page — Mission & Platform Overview
+ * Explains what NIVORA is, what problem it addresses, and how simulated trading works.
+ */
+
 import React from "react";
+import { Link } from "react-router-dom";
 
 function Hero(): JSX.Element {
   return (
-    <div className="container">
-      <div className="row p-5 mt-5 mb-5">
-        <h1 className="fs-2 text-center">
-          We pioneered the discount broking model in India
-          <br />
-          Now, we are breaking ground with our technology.
-        </h1>
-      </div>
+    <>
+      <section className="nivora-page-banner">
+        <div className="nivora-container">
+          <span className="nivora-eyebrow">About NIVORA</span>
+          <h1>Practice equity markets before risking real capital</h1>
+          <p>
+            NIVORA is a simulated Indian stock-trading platform built to help
+            learners and aspiring traders understand market mechanics, order
+            execution, and portfolio tracking in a safe, virtual workspace.
+          </p>
+        </div>
+      </section>
 
-      <div
-        className="row p-5 mt-5 border-top text-muted"
-        style={{ lineHeight: "2", fontSize: "1.2em" }}
-      >
-        <div className="col-6 p-5">
-          <p className="mb-4 pb-3">
-            We kick-started operations on the 15th of August, 2010 with the goal
-            of breaking all barriers that traders and investors face in India in
-            terms of cost, support, and technology. We named the company
-            Zerodha, a combination of Zero and "Rodha", the Sanskrit word for
-            barrier.
-          </p>
-          <p className="mb-4 pb-3">
-            Today, our disruptive pricing models and in-house technology have
-            made us the biggest stock broker in India.
-          </p>
-          <p className="mb-4 pb-3">
-            Over 1+ Crore clients place millions of orders every day through our
-            powerful ecosystem of investment platforms, contributing over 15% of
-            all Indian retail trading volumes.
-          </p>
+      <section className="nivora-page-section">
+        <div className="nivora-container">
+          <div className="nivora-split-grid" style={{ alignItems: "start" }}>
+            <div>
+              <h2
+                style={{
+                  fontSize: "var(--text-section-title)",
+                  fontWeight: 600,
+                  margin: "0 0 16px",
+                }}
+              >
+                Why NIVORA exists
+              </h2>
+              <p
+                style={{
+                  color: "var(--nivora-text-secondary)",
+                  marginBottom: 16,
+                  lineHeight: 1.7,
+                }}
+              >
+                Many new participants enter equity markets without a realistic
+                place to practice reading candlestick charts, managing
+                watchlists, checking bid/ask prices, or understanding how BUY
+                and SELL orders affect cash margins and average holdings cost.
+              </p>
+              <p
+                style={{
+                  color: "var(--nivora-text-secondary)",
+                  marginBottom: 0,
+                  lineHeight: 1.7,
+                }}
+              >
+                NIVORA bridges that gap by pairing a professional
+                trading-terminal interface with a continuous simulated market
+                engine and atomic virtual cash accounting — without brokerage
+                onboarding paperwork or financial downside.
+              </p>
+            </div>
+
+            <div>
+              <h2
+                style={{
+                  fontSize: "var(--text-section-title)",
+                  fontWeight: 600,
+                  margin: "0 0 16px",
+                }}
+              >
+                How the simulation works
+              </h2>
+              <ul className="nivora-check-list" style={{ marginTop: 0 }}>
+                <li>
+                  <i className="bi bi-check-circle-fill" aria-hidden="true" />
+                  <span>
+                    <strong>Virtual Practice Capital:</strong> Each account
+                    receives ₹10,00,000 in simulated cash managed via an
+                    immutable ledger.
+                  </span>
+                </li>
+                <li>
+                  <i className="bi bi-check-circle-fill" aria-hidden="true" />
+                  <span>
+                    <strong>Synthetic Benchmarks &amp; Equities:</strong>{" "}
+                    Explore 50 simulated NSE equities and constituent-weighted
+                    NIFTY 50 &amp; SENSEX indices with 5 chart timeframes.
+                  </span>
+                </li>
+                <li>
+                  <i className="bi bi-check-circle-fill" aria-hidden="true" />
+                  <span>
+                    <strong>Full Portfolio Visibility:</strong> Inspect live
+                    Orders, executed Trades, Holdings, Positions, and Funds in
+                    one workspace.
+                  </span>
+                </li>
+                <li>
+                  <i className="bi bi-check-circle-fill" aria-hidden="true" />
+                  <span>
+                    <strong>Strictly Educational:</strong> All market data and
+                    orders are simulated. NIVORA does not execute live exchange
+                    trades or handle real funds.
+                  </span>
+                </li>
+              </ul>
+
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+                <Link to="/products" className="nivora-btn nivora-btn-secondary">
+                  Explore Features
+                </Link>
+                <Link to="/signup" className="nivora-btn nivora-btn-primary">
+                  Start Trading
+                </Link>
+              </div>
+            </div>
+          </div>
         </div>
-        <div className="col-6 p-5">
-          <p className="mb-4 pb-3">
-            In addition, we run a number of popular open online educational and
-            community initiatives to empower retail traders and investors.
-          </p>
-          <p className="mb-4 pb-3">
-            <a href="" style={{ textDecoration: "none" }}>
-              Rainmatter
-            </a>
-            , our fintech fund and incubator, has invested in several fintech
-            startups with the goal of growing the Indian capital markets.
-          </p>
-          <p className="mb-4">
-            And yet, we are always up to something new every day. Catch up on
-            the latest updates on our blog or see what the media is saying about
-            us.
-          </p>
-        </div>
-      </div>
-    </div>
+      </section>
+    </>
   );
 }
 
 export default Hero;
-

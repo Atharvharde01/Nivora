@@ -1,47 +1,81 @@
+import { isIP } from "node:net";
 import { Request, Response, NextFunction } from "express";
 import { OtpService } from "./otp.service";
 import { AuthService } from "./auth.service";
 import { AuthError } from "./auth.errors";
-import { generateCsrfToken, validateCsrfProtection, validateRequestOrigin } from "./csrf.utils";
+import {
+  deriveCsrfSecret,
+  extractCsrfCookieFromRequest,
+  generateCsrfToken,
+  isValidSignedCsrfToken,
+  validateCsrfProtection,
+  validateRequestOrigin,
+} from "./csrf.utils";
 import {
   clearAuthCookies,
   CookieConfig,
   extractRefreshTokenFromRequest,
   setAuthCookies,
+  setCsrfCookie,
 } from "./cookie.utils";
+import { JwtService } from "./jwt.service";
+import { logError } from "../../shared/security/logger";
+
+const FALLBACK_TEST_CSRF_SECRET = deriveCsrfSecret(
+  "nivora-default-test-csrf-signing-secret-key-32-chars"
+);
 
 export interface AuthControllerDependencies {
   otpService: OtpService;
   authService?: AuthService;
+  jwtService?: JwtService;
   cookieConfig?: CookieConfig;
   allowedOrigins?: readonly string[];
+  csrfSecret?: string;
 }
 
 export class AuthController {
   private readonly otpService: OtpService;
   private readonly authService?: AuthService;
+  private readonly jwtService?: JwtService;
   private readonly cookieConfig: CookieConfig;
   private readonly allowedOrigins: readonly string[];
+  private readonly csrfSecret: string;
 
   constructor(dependencies: AuthControllerDependencies) {
     this.otpService = dependencies.otpService;
     this.authService = dependencies.authService;
+    this.jwtService = dependencies.jwtService;
     this.cookieConfig = dependencies.cookieConfig ?? { isProduction: false };
     this.allowedOrigins = dependencies.allowedOrigins ?? [];
+    this.csrfSecret =
+      dependencies.csrfSecret && dependencies.csrfSecret.trim().length >= 16
+        ? dependencies.csrfSecret.trim()
+        : process.env.JWT_ACCESS_SECRET &&
+          process.env.JWT_ACCESS_SECRET.trim().length >= 16
+        ? deriveCsrfSecret(process.env.JWT_ACCESS_SECRET)
+        : FALLBACK_TEST_CSRF_SECRET;
   }
 
   /**
-   * Helper to safely extract client IP
+   * Helper to safely extract client IP strictly honoring Express `trust proxy`.
+   * Never manually trusts arbitrary client-supplied X-Forwarded-For headers.
    */
   private getClientIp(req: Request): string {
-    const forwarded = req.headers["x-forwarded-for"];
-    if (typeof forwarded === "string" && forwarded.trim()) {
-      const first = forwarded.split(",")[0]?.trim();
-      if (first) {
-        return first;
-      }
+    const rawIp = req.ip || req.socket?.remoteAddress || "127.0.0.1";
+    const normalized = rawIp.startsWith("::ffff:") ? rawIp.slice(7) : rawIp;
+    if (isIP(normalized) !== 0) {
+      return normalized;
     }
-    return req.ip || "127.0.0.1";
+    return "127.0.0.1";
+  }
+
+  /**
+   * Prevents browsers and intermediate proxies from caching sensitive auth payloads.
+   */
+  private setNoStoreHeaders(res: Response): void {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
   }
 
   /**
@@ -67,9 +101,10 @@ export class AuthController {
 
       const clientIp = this.getClientIp(req);
       const result = await this.otpService.requestOtp(email, clientIp);
+      this.setNoStoreHeaders(res);
       res.status(200).json(result);
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -86,7 +121,7 @@ export class AuthController {
         throw new AuthError("ACCOUNT_PROVISIONING_FAILED", "AuthService is not configured.", 500);
       }
 
-      const { email, otp } = req.body ?? {};
+      const { email, otp, displayName, consents } = req.body ?? {};
       if (!email || typeof email !== "string") {
         throw new AuthError("INVALID_EMAIL", "Email address is required.", 400);
       }
@@ -102,10 +137,15 @@ export class AuthController {
         otp,
         ipAddress: clientIp,
         userAgent,
+        displayName: typeof displayName === "string" ? displayName : undefined,
+        consents,
       });
 
-      // Issue CSRF token and set HttpOnly refresh token cookie + readable CSRF cookie
-      const csrfToken = generateCsrfToken();
+      // Issue session-bound HMAC-signed CSRF token and set host-only auth cookies
+      const csrfToken = generateCsrfToken(
+        loginResult.session.id,
+        this.csrfSecret
+      );
       setAuthCookies(
         res,
         loginResult.refreshToken,
@@ -113,15 +153,118 @@ export class AuthController {
         this.cookieConfig
       );
 
-      // Return user, session, and 15m access token in JSON (raw refresh token is in cookie)
+      // Return user, session, 15m access token, and session-bound CSRF token in no-store JSON
+      // (raw refresh token remains exclusively in HttpOnly cookie)
+      res.vary("Origin");
+      this.setNoStoreHeaders(res);
       res.status(200).json({
         success: true,
+        isNewUser: loginResult.isNewUser,
         user: loginResult.user,
         session: loginResult.session,
         accessToken: loginResult.accessToken,
+        csrfToken,
       });
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
+    }
+  };
+
+  /**
+   * GET /auth/csrf
+   * Authorized cross-origin CSRF bootstrap for separately hosted frontends/dashboards.
+   *
+   * Security properties:
+   * - Requires an exact allowlisted Origin (or Referer) when allowedOrigins is configured.
+   * - Requires an active server-verified refresh session cookie (or valid Bearer session).
+   * - Read-only with respect to session/refresh token state (never rotates or mutates sessions).
+   * - Returns only the session-bound HMAC-signed `csrfToken` in a `Cache-Control: no-store` JSON response.
+   * - Never returns refresh tokens, user PII, or internal session identifiers.
+   */
+  public getCsrfToken = async (
+    req: Request,
+    res: Response,
+    _next: NextFunction
+  ): Promise<void> => {
+    try {
+      res.vary("Origin");
+      this.setNoStoreHeaders(res);
+
+      if (!this.authService) {
+        throw new AuthError(
+          "ACCOUNT_PROVISIONING_FAILED",
+          "AuthService is not configured.",
+          500
+        );
+      }
+
+      // 1. Strictly validate Origin / Referer on cross-origin CSRF bootstrap
+      if (this.allowedOrigins.length > 0) {
+        validateRequestOrigin(req, this.allowedOrigins, {
+          requireOriginOrReferer: true,
+        });
+      }
+
+      // 2. Resolve active session strictly read-only from HttpOnly refresh cookie (or valid Bearer JWT)
+      const rawRefreshToken = extractRefreshTokenFromRequest(
+        req,
+        this.cookieConfig.isProduction
+      );
+
+      let activeSession: { sessionId: string; userId: string } | null = null;
+      if (rawRefreshToken) {
+        activeSession =
+          await this.authService.resolveActiveSessionForCsrfBootstrap(
+            rawRefreshToken
+          );
+      } else if (
+        this.jwtService &&
+        typeof req.headers.authorization === "string" &&
+        req.headers.authorization.startsWith("Bearer ")
+      ) {
+        const bearerToken = req.headers.authorization.slice(7).trim();
+        if (bearerToken) {
+          const claims = this.jwtService.verifyAccessToken(bearerToken);
+          activeSession = await this.authService.resolveActiveSessionById(
+            claims.sid,
+            claims.sub
+          );
+        }
+      }
+
+      if (!activeSession) {
+        throw new AuthError(
+          "UNAUTHORIZED",
+          "An active session is required to obtain a CSRF token.",
+          401
+        );
+      }
+
+      // 3. Reuse existing valid session-bound host-only CSRF cookie if present;
+      //    otherwise issue a fresh session-bound HMAC token and sync the host-only cookie.
+      const existingCsrfCookie = extractCsrfCookieFromRequest(req);
+      let csrfToken: string;
+
+      if (
+        existingCsrfCookie &&
+        isValidSignedCsrfToken(
+          existingCsrfCookie,
+          activeSession.sessionId,
+          this.csrfSecret
+        )
+      ) {
+        csrfToken = existingCsrfCookie;
+      } else {
+        csrfToken = generateCsrfToken(activeSession.sessionId, this.csrfSecret);
+        setCsrfCookie(res, csrfToken, this.cookieConfig);
+      }
+
+      res.status(200).json({
+        success: true,
+        csrfToken,
+      });
+    } catch (err: unknown) {
+      this.handleError(err, req, res);
     }
   };
 
@@ -135,17 +278,18 @@ export class AuthController {
     _next: NextFunction
   ): Promise<void> => {
     try {
+      res.vary("Origin");
       if (!this.authService) {
         throw new AuthError("ACCOUNT_PROVISIONING_FAILED", "AuthService is not configured.", 500);
       }
 
-      // 1. Origin and CSRF validation
+      // 1. Origin and double-submit CSRF presence/equality validation
       if (this.allowedOrigins.length > 0) {
         validateRequestOrigin(req, this.allowedOrigins);
       }
       validateCsrfProtection(req);
 
-      // 2. Extract refresh token from cookie
+      // 2. Extract refresh token from HttpOnly cookie
       const rawRefreshToken = extractRefreshTokenFromRequest(
         req,
         this.cookieConfig.isProduction
@@ -158,18 +302,28 @@ export class AuthController {
         );
       }
 
+      // 3. Enforce cryptographic session binding of CSRF token against this refresh token's session
+      const targetSessionId =
+        await this.authService.resolveSessionIdForRefreshToken(rawRefreshToken);
+      if (targetSessionId) {
+        validateCsrfProtection(req, targetSessionId, this.csrfSecret);
+      }
+
       const clientIp = this.getClientIp(req);
       const userAgent = (req.headers["user-agent"] || "unknown").slice(0, 512);
 
-      // 3. Rotate refresh token (with multi-generation reuse detection)
+      // 4. Rotate refresh token (with multi-generation reuse detection)
       const rotationResult = await this.authService.rotateRefreshToken({
         rawRefreshToken,
         ipAddress: clientIp,
         userAgent,
       });
 
-      // 4. Set replacement cookies
-      const newCsrfToken = generateCsrfToken();
+      // 5. Set replacement host-only cookies with fresh session-bound HMAC CSRF token
+      const newCsrfToken = generateCsrfToken(
+        rotationResult.session.id,
+        this.csrfSecret
+      );
       setAuthCookies(
         res,
         rotationResult.newRefreshToken,
@@ -177,9 +331,11 @@ export class AuthController {
         this.cookieConfig
       );
 
+      this.setNoStoreHeaders(res);
       res.status(200).json({
         success: true,
         accessToken: rotationResult.accessToken,
+        csrfToken: newCsrfToken,
         session: rotationResult.session,
         user: rotationResult.user,
       });
@@ -192,7 +348,7 @@ export class AuthController {
       ) {
         clearAuthCookies(res, this.cookieConfig);
       }
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -206,18 +362,30 @@ export class AuthController {
     _next: NextFunction
   ): Promise<void> => {
     try {
+      res.vary("Origin");
       if (!this.authService) {
         throw new AuthError("ACCOUNT_PROVISIONING_FAILED", "AuthService is not configured.", 500);
       }
 
-      // CSRF validation for cookie-authenticated state-changing operation
-      validateCsrfProtection(req);
+      // Origin and session-bound CSRF validation for cookie-authenticated state-changing operation
+      if (this.allowedOrigins.length > 0) {
+        validateRequestOrigin(req, this.allowedOrigins);
+      }
 
       const rawRefreshToken = extractRefreshTokenFromRequest(
         req,
         this.cookieConfig.isProduction
       );
-      const sessionId = req.session?._id?.toString();
+      const resolvedFromCookie = rawRefreshToken
+        ? await this.authService.resolveSessionIdForRefreshToken(rawRefreshToken)
+        : null;
+      const sessionId = resolvedFromCookie ?? req.session?._id?.toString();
+
+      validateCsrfProtection(
+        req,
+        sessionId,
+        sessionId ? this.csrfSecret : undefined
+      );
 
       await this.authService.logoutCurrentSession({
         rawRefreshToken,
@@ -225,13 +393,14 @@ export class AuthController {
       });
 
       clearAuthCookies(res, this.cookieConfig);
+      this.setNoStoreHeaders(res);
 
       res.status(200).json({
         success: true,
         message: "Logged out successfully.",
       });
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -245,6 +414,7 @@ export class AuthController {
     _next: NextFunction
   ): Promise<void> => {
     try {
+      res.vary("Origin");
       if (!this.authService) {
         throw new AuthError("ACCOUNT_PROVISIONING_FAILED", "AuthService is not configured.", 500);
       }
@@ -253,18 +423,27 @@ export class AuthController {
         throw new AuthError("UNAUTHORIZED", "Authentication required.", 401);
       }
 
-      validateCsrfProtection(req);
+      if (this.allowedOrigins.length > 0) {
+        validateRequestOrigin(req, this.allowedOrigins);
+      }
+      const activeSessionId = req.session?._id?.toString();
+      validateCsrfProtection(
+        req,
+        activeSessionId,
+        activeSessionId ? this.csrfSecret : undefined
+      );
 
       await this.authService.logoutAllSessions(req.user._id);
 
       clearAuthCookies(res, this.cookieConfig);
+      this.setNoStoreHeaders(res);
 
       res.status(200).json({
         success: true,
         message: "All sessions logged out successfully.",
       });
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -287,14 +466,22 @@ export class AuthController {
       return;
     }
 
+    this.setNoStoreHeaders(res);
     res.status(200).json({
       success: true,
       user: {
         id: req.user._id.toString(),
+        userId: req.user._id.toString(),
         email: req.user.email,
+        emailVerifiedAt: req.user.emailVerifiedAt,
         displayName: req.user.displayName,
         status: req.user.status,
         onboardingCompleted: req.user.onboardingCompleted,
+        termsAcceptedAt: req.user.termsAcceptedAt,
+        termsVersion: req.user.termsVersion,
+        privacyAcceptedAt: req.user.privacyAcceptedAt,
+        privacyVersion: req.user.privacyVersion,
+        simulationDisclosureAcceptedAt: req.user.simulationDisclosureAcceptedAt,
         createdAt: req.user.createdAt,
       },
       session: {
@@ -331,12 +518,13 @@ export class AuthController {
         isCurrent: req.session ? s.id === req.session._id.toString() : false,
       }));
 
+      this.setNoStoreHeaders(res);
       res.status(200).json({
         success: true,
         sessions: mapped,
       });
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
@@ -371,16 +559,18 @@ export class AuthController {
         clearAuthCookies(res, this.cookieConfig);
       }
 
+      this.setNoStoreHeaders(res);
       res.status(200).json({
         success: true,
         message: "Session revoked successfully.",
       });
     } catch (err: unknown) {
-      this.handleError(err, res);
+      this.handleError(err, req, res);
     }
   };
 
-  private handleError(err: unknown, res: Response): void {
+  private handleError(err: unknown, req: Request, res: Response): void {
+    this.setNoStoreHeaders(res);
     if (err instanceof AuthError) {
       res.status(err.statusCode).json({
         success: false,
@@ -388,17 +578,19 @@ export class AuthController {
           code: err.code,
           message: err.message,
           ...(err.details ? { details: err.details } : {}),
+          ...(req.id ? { requestId: req.id } : {}),
         },
       });
       return;
     }
 
-    console.error("[AUTH] Unexpected error:", err);
+    logError("[AUTH] Unexpected error", err, req);
     res.status(500).json({
       success: false,
       error: {
         code: "INTERNAL_ERROR",
         message: "An unexpected error occurred.",
+        ...(req.id ? { requestId: req.id } : {}),
       },
     });
   }

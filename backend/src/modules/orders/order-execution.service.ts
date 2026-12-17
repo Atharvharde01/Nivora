@@ -1,5 +1,4 @@
-import { ClientSession, Types } from "mongoose";
-import { MongoServerError } from "mongodb";
+import { ClientSession, mongo, Types } from "mongoose";
 import {
   calculateHoldingAfterBuy,
   calculateHoldingAfterSell,
@@ -201,8 +200,8 @@ function isTransientTransactionOrWriteConflict(err: unknown): boolean {
 
 function createTransientVersionConflictError(
   message: string
-): MongoServerError {
-  const err = new MongoServerError({ message });
+): mongo.MongoServerError {
+  const err = new mongo.MongoServerError({ message });
   err.code = 112;
   err.codeName = "WriteConflict";
   err.addErrorLabel("TransientTransactionError");

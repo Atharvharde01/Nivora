@@ -61,11 +61,12 @@ export const MarketCandleSchema = new Schema<IMarketCandle>(
           message: "closeTime must be a valid Date.",
         },
         {
-          validator: function (this: IMarketCandle, value: unknown): boolean {
-            if (!isValidDateInstance(value) || !isValidDateInstance(this.openTime)) {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<IMarketCandle>;
+            if (!isValidDateInstance(value) || !isValidDateInstance(doc.openTime)) {
               return false;
             }
-            return value.getTime() > this.openTime.getTime();
+            return value.getTime() > doc.openTime.getTime();
           },
           message: "closeTime must be strictly greater than openTime.",
         },
@@ -90,18 +91,31 @@ export const MarketCandleSchema = new Schema<IMarketCandle>(
           message: "highPaise must be a positive safe integer in paise.",
         },
         {
-          validator: function (this: IMarketCandle, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<IMarketCandle>;
             if (!isPositiveSafeIntegerPaise(value)) {
               return false;
             }
             const high = value as number;
-            if (isPositiveSafeIntegerPaise(this.openPaise) && high < this.openPaise) {
+            if (
+              typeof doc.openPaise === "number" &&
+              isPositiveSafeIntegerPaise(doc.openPaise) &&
+              high < doc.openPaise
+            ) {
               return false;
             }
-            if (isPositiveSafeIntegerPaise(this.closePaise) && high < this.closePaise) {
+            if (
+              typeof doc.closePaise === "number" &&
+              isPositiveSafeIntegerPaise(doc.closePaise) &&
+              high < doc.closePaise
+            ) {
               return false;
             }
-            if (isPositiveSafeIntegerPaise(this.lowPaise) && high < this.lowPaise) {
+            if (
+              typeof doc.lowPaise === "number" &&
+              isPositiveSafeIntegerPaise(doc.lowPaise) &&
+              high < doc.lowPaise
+            ) {
               return false;
             }
             return true;
@@ -121,18 +135,31 @@ export const MarketCandleSchema = new Schema<IMarketCandle>(
           message: "lowPaise must be a positive safe integer in paise.",
         },
         {
-          validator: function (this: IMarketCandle, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<IMarketCandle>;
             if (!isPositiveSafeIntegerPaise(value)) {
               return false;
             }
             const low = value as number;
-            if (isPositiveSafeIntegerPaise(this.openPaise) && low > this.openPaise) {
+            if (
+              typeof doc.openPaise === "number" &&
+              isPositiveSafeIntegerPaise(doc.openPaise) &&
+              low > doc.openPaise
+            ) {
               return false;
             }
-            if (isPositiveSafeIntegerPaise(this.closePaise) && low > this.closePaise) {
+            if (
+              typeof doc.closePaise === "number" &&
+              isPositiveSafeIntegerPaise(doc.closePaise) &&
+              low > doc.closePaise
+            ) {
               return false;
             }
-            if (isPositiveSafeIntegerPaise(this.highPaise) && low > this.highPaise) {
+            if (
+              typeof doc.highPaise === "number" &&
+              isPositiveSafeIntegerPaise(doc.highPaise) &&
+              low > doc.highPaise
+            ) {
               return false;
             }
             return true;

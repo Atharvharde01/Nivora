@@ -67,8 +67,14 @@ const authService = new AuthService({
 const authController = new AuthController({
   otpService,
   authService,
-  cookieConfig: { isProduction: config.isProduction },
+  jwtService,
+  cookieConfig: {
+    isProduction: config.isProduction,
+    sameSite: config.cookieSameSite,
+    secure: config.cookieSecure,
+  },
   allowedOrigins: config.allowedOrigins,
+  csrfSecret: config.csrfSecret,
 });
 
 const instrumentQuoteService = new InstrumentQuoteService();
@@ -151,8 +157,11 @@ async function startServer(): Promise<void> {
     await connectDatabase(config.mongoUrl, config.isProduction);
     console.log("MongoDB connection established successfully.");
 
-    server = app.listen(config.port, () => {
-      console.log(`Server listening on port ${config.port} [${config.nodeEnv}]`);
+    const HOST = "0.0.0.0";
+    server = app.listen(config.port, HOST, () => {
+      console.log(
+        `Server listening on http://${HOST}:${config.port} [${config.nodeEnv}]`
+      );
       if (marketSimulationScheduler.start()) {
         console.log(
           `Market simulation scheduler started [interval=${

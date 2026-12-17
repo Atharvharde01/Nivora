@@ -1,9 +1,13 @@
 import { Request, Response, NextFunction } from "express";
-import { FilterQuery, Types } from "mongoose";
+import { QueryFilter, Types } from "mongoose";
+import { parsePaginationParams } from "../../shared/validation/validation.middleware";
 import { InstrumentModel } from "./instrument.model";
 import { InstrumentQuoteService } from "./instrument-quote.service";
 import { InstrumentQuoteError } from "./instrument-quote.types";
 import { IInstrument, INSTRUMENT_EXCHANGES, InstrumentExchange } from "./instrument.types";
+import { ShortLivedTtlCache } from "../../shared/cache/ttl-cache";
+
+export const DEFAULT_INSTRUMENT_QUOTE_CACHE_TTL_MS = 2000;
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -11,14 +15,43 @@ function escapeRegex(text: string): string {
 
 export interface InstrumentControllerDependencies {
   quoteService?: InstrumentQuoteService;
+  /** Override short-lived shared read-only quote cache TTL (0 disables caching). */
+  quoteCacheTtlMs?: number;
 }
 
 export class InstrumentController {
   private readonly quoteService: InstrumentQuoteService;
+  private readonly quoteCache: ShortLivedTtlCache<unknown>;
+  private readonly listCache: ShortLivedTtlCache<{
+    items: unknown[];
+    pagination: {
+      page: number;
+      limit: number;
+      total: number;
+      totalPages: number;
+    };
+  }>;
 
   constructor(dependencies: InstrumentControllerDependencies = {}) {
     this.quoteService =
       dependencies.quoteService ?? new InstrumentQuoteService();
+    const isTestEnv = process.env.NODE_ENV === "test";
+    const quoteTtl =
+      dependencies.quoteCacheTtlMs ??
+      (isTestEnv ? 0 : DEFAULT_INSTRUMENT_QUOTE_CACHE_TTL_MS);
+    this.quoteCache = new ShortLivedTtlCache({
+      defaultTtlMs: quoteTtl,
+      maxEntries: 200,
+    });
+    this.listCache = new ShortLivedTtlCache({
+      defaultTtlMs: quoteTtl,
+      maxEntries: 64,
+    });
+  }
+
+  public clearCache(): void {
+    this.quoteCache.clear();
+    this.listCache.clear();
   }
 
   /**
@@ -43,20 +76,12 @@ export class InstrumentController {
 
       const isTradableRaw = req.query.isTradable;
 
-      const pageRaw = req.query.page;
-      const parsedPage =
-        typeof pageRaw === "string" ? parseInt(pageRaw, 10) : 1;
-      const page = Number.isSafeInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+      const { page, limit, skip } = parsePaginationParams(
+        req.query.page,
+        req.query.limit
+      );
 
-      const limitRaw = req.query.limit;
-      const parsedLimit =
-        typeof limitRaw === "string" ? parseInt(limitRaw, 10) : 20;
-      const limit =
-        Number.isSafeInteger(parsedLimit) && parsedLimit >= 1
-          ? Math.min(100, parsedLimit)
-          : 20;
-
-      const filter: FilterQuery<IInstrument> = {};
+      const filter: QueryFilter<IInstrument> = {};
 
       if (search && search.length > 0) {
         const escaped = escapeRegex(search);
@@ -69,11 +94,34 @@ export class InstrumentController {
       }
 
       if (isTradableRaw !== undefined) {
+        const normalizedTradable = String(isTradableRaw).trim().toLowerCase();
         filter.isTradable =
-          isTradableRaw === "true" || isTradableRaw === "1";
+          normalizedTradable === "true" || normalizedTradable === "1";
       }
 
-      const skip = (page - 1) * limit;
+      const normalizedTradableKey =
+        isTradableRaw !== undefined
+          ? String(isTradableRaw).trim().toLowerCase() === "true" ||
+            String(isTradableRaw).trim().toLowerCase() === "1"
+            ? "1"
+            : "0"
+          : "";
+      const isCacheableSearch = !search || search.length <= 32;
+      const listCacheKey = isCacheableSearch
+        ? `list:${(search ?? "").toUpperCase()}|${exchange ?? ""}|${normalizedTradableKey}|${page}|${limit}`
+        : null;
+
+      if (listCacheKey) {
+        const cachedListing = this.listCache.get(listCacheKey);
+        if (cachedListing !== undefined) {
+          res.setHeader("Cache-Control", "private, max-age=2");
+          res.status(200).json({
+            success: true,
+            data: cachedListing,
+          });
+          return;
+        }
+      }
 
       const [items, total] = await Promise.all([
         InstrumentModel.find(filter)
@@ -85,18 +133,24 @@ export class InstrumentController {
       ]);
 
       const totalPages = Math.ceil(total / limit) || 1;
+      const responseData = {
+        items,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages,
+        },
+      };
 
+      if (listCacheKey) {
+        this.listCache.set(listCacheKey, responseData);
+      }
+
+      res.setHeader("Cache-Control", "private, max-age=2");
       res.status(200).json({
         success: true,
-        data: {
-          items,
-          pagination: {
-            page,
-            limit,
-            total,
-            totalPages,
-          },
-        },
+        data: responseData,
       });
     } catch (err: unknown) {
       next(err);
@@ -181,11 +235,24 @@ export class InstrumentController {
         return;
       }
 
+      const normalizedId = instrumentId.trim();
+      const cachedQuote = this.quoteCache.get(normalizedId);
+      if (cachedQuote !== undefined) {
+        res.setHeader("Cache-Control", "private, max-age=2");
+        res.status(200).json({
+          success: true,
+          data: { quote: cachedQuote },
+        });
+        return;
+      }
+
       const quote = await this.quoteService.getQuoteByInstrumentId(
-        new Types.ObjectId(instrumentId.trim()),
+        new Types.ObjectId(normalizedId),
         { requireFresh: false, requireTradable: false }
       );
+      this.quoteCache.set(normalizedId, quote);
 
+      res.setHeader("Cache-Control", "private, max-age=2");
       res.status(200).json({
         success: true,
         data: { quote },

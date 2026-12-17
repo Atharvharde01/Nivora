@@ -5,6 +5,7 @@ import {
   instrumentIdParamsSchema,
   portfolioQuerySchema,
 } from "../../shared/validation/schemas";
+import { authenticatedReadRateLimiter } from "../../shared/security";
 
 export function createPortfolioRouter(
   controller: PortfolioController,
@@ -13,6 +14,7 @@ export function createPortfolioRouter(
   const router = Router();
 
   router.use(authMiddleware);
+  router.use(authenticatedReadRateLimiter);
 
   router.get(
     "/",

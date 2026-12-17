@@ -1,24 +1,29 @@
+/**
+ * NIVORA Products Page — Hero Header
+ */
+
 import React from "react";
+import { Link } from "react-router-dom";
 
 function Hero(): JSX.Element {
   return (
-    <div className="container border-bottom mb-5">
-      <div className="text-center mt-5 p-3">
-        <h1>Technology</h1>
-        <h3 className="text-muted mt-3 fs-4">
-          Sleek, modern and intuitive trading platforms
-        </h3>
-        <p className="mt-3 mb-5">
-          Check out our{" "}
-          <a href="" style={{ textDecoration: "none" }}>
-            investment offerings{" "}
-            <i className="fa fa-long-arrow-right" aria-hidden="true"></i>
-          </a>
+    <section className="nivora-page-banner">
+      <div className="nivora-container">
+        <span className="nivora-eyebrow">Platform Capabilities</span>
+        <h1>Everything inside the NIVORA trading workspace</h1>
+        <p>
+          Explore the implemented tools that power simulated trading on NIVORA —
+          from Marketwatch and multi-timeframe candlestick charts to atomic
+          virtual portfolio tracking.
         </p>
+        <div style={{ marginTop: 24 }}>
+          <Link to="/signup" className="nivora-btn nivora-btn-primary nivora-btn-lg">
+            Start Trading
+          </Link>
+        </div>
       </div>
-    </div>
+    </section>
   );
 }
 
 export default Hero;
-

@@ -6,7 +6,17 @@
 
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from "axios";
 import {
+  buildDedupKey,
+  inFlightGetDeduplicator,
+  resetInFlightGetCacheForTesting,
+} from "../utils/requestControl";
+import {
   ApiResponse,
+  AuthCsrfResponse,
+  AuthLogoutResponse,
+  AuthMeResponse,
+  AuthRefreshResponse,
+  AuthUserDto,
   MarketCandlesQuery,
   MarketIndexCandlesResult,
   InstrumentCandlesResult,
@@ -15,25 +25,62 @@ import {
   InstrumentQuote,
   InstrumentSummary,
   OrdersListResult,
-  PortfolioHoldingDto,
+  PlaceOrderPayload,
+  OrderExecutionResult,
+  OrderSide,
+  OrderStatus,
   PortfolioPositionDto,
-  PortfolioSummaryDto,
+  PortfolioResponseData,
   PracticeAccountSummaryDto,
   SearchInstrumentsParams,
   SearchInstrumentsResult,
   TradesListResult,
+  UpdateProfilePayload,
+  UpdateProfileResult,
   WatchlistItemDto,
   WatchlistResult,
   RemoveWatchlistItemResult,
 } from "./types";
 
 export const DEFAULT_API_URL = "http://localhost:5000";
+export const DEFAULT_FRONTEND_URL = "http://localhost:3000";
 export const API_TIMEOUT_MS = 10000;
+export const CSRF_COOKIE_NAME = "XSRF-TOKEN";
+export const CSRF_HEADER_NAME = "X-CSRF-Token";
 
-export const baseURL =
-  process.env.REACT_APP_API_URL && process.env.REACT_APP_API_URL.trim().length > 0
-    ? process.env.REACT_APP_API_URL.trim()
-    : DEFAULT_API_URL;
+export const baseURL = process.env.REACT_APP_API_URL
+  ? process.env.REACT_APP_API_URL.trim().replace(/\/+$/, "")
+  : DEFAULT_API_URL;
+
+export const frontendURL = process.env.REACT_APP_FRONTEND_URL
+  ? process.env.REACT_APP_FRONTEND_URL.trim().replace(/\/+$/, "")
+  : DEFAULT_FRONTEND_URL;
+
+export function getFrontendSignupUrl(): string {
+  return `${frontendURL}/signup`;
+}
+
+/**
+ * Pure in-memory CSRF token store.
+ * Never reads API-host cookies via `document.cookie` (which fails across separate origins
+ * such as `app.<domain>` -> `api.<domain>`) and never persists to localStorage/sessionStorage.
+ */
+let inMemoryCsrfToken: string | null = null;
+let inflightCsrfBootstrapPromise: Promise<string> | null = null;
+
+export function getInMemoryCsrfToken(): string | null {
+  return inMemoryCsrfToken;
+}
+
+export function setInMemoryCsrfToken(token: string | null): void {
+  const sanitized =
+    typeof token === "string" && token.trim().length > 0 ? token.trim() : null;
+  inMemoryCsrfToken = sanitized;
+}
+
+export function clearInMemoryCsrfToken(): void {
+  inMemoryCsrfToken = null;
+}
 
 export const apiClient: AxiosInstance = axios.create({
   baseURL,
@@ -46,6 +93,11 @@ export const apiClient: AxiosInstance = axios.create({
 
 let tokenGetter: (() => string | null) | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+let tokenRefresher: (() => Promise<string | null>) | null = null;
+
+interface RetryableRequestConfig extends InternalAxiosRequestConfig {
+  _retriedAfterRefresh?: boolean;
+}
 
 /**
  * Registers an in-memory token retrieval function.
@@ -56,10 +108,21 @@ export function setTokenGetter(getter: () => string | null): void {
 }
 
 /**
- * Registers a handler called when backend responds with 401 Unauthorized.
+ * Registers a handler called when backend responds with 401 Unauthorized
+ * and session recovery is unavailable or fails.
  */
 export function setOnUnauthorized(handler: () => void): void {
   unauthorizedHandler = handler;
+}
+
+/**
+ * Registers an optional single-flight token refresher used to recover
+ * transparently from short-lived 15-minute access token expiry.
+ */
+export function setTokenRefresher(
+  refresher: (() => Promise<string | null>) | null
+): void {
+  tokenRefresher = refresher;
 }
 
 // Request Interceptor: Attach in-memory bearer token
@@ -76,11 +139,50 @@ apiClient.interceptors.request.use(
   (error: unknown) => Promise.reject(error)
 );
 
-// Response Interceptor: Catch 401 and extract meaningful errors
+// Response Interceptor: Transparent single-retry refresh on 401 or clean logout
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError<ApiResponse<unknown>>) => {
     if (error.response?.status === 401) {
+      const config = error.config as RetryableRequestConfig | undefined;
+      const requestUrl = config?.url || "";
+      const isAuthLifecycleEndpoint =
+        requestUrl.includes("/auth/csrf") ||
+        requestUrl.includes("/auth/refresh") ||
+        requestUrl.includes("/auth/logout");
+
+      if (isAuthLifecycleEndpoint) {
+        return Promise.reject(error);
+      }
+
+      if (tokenRefresher && config && !config._retriedAfterRefresh) {
+        config._retriedAfterRefresh = true;
+        return tokenRefresher()
+          .then((newToken) => {
+            if (newToken && newToken.trim().length > 0) {
+              if (config.headers && typeof config.headers.set === "function") {
+                config.headers.set("Authorization", `Bearer ${newToken.trim()}`);
+              } else {
+                config.headers = {
+                  ...(config.headers as Record<string, string> | undefined),
+                  Authorization: `Bearer ${newToken.trim()}`,
+                } as InternalAxiosRequestConfig["headers"];
+              }
+              return apiClient.request(config);
+            }
+            if (unauthorizedHandler) {
+              unauthorizedHandler();
+            }
+            return Promise.reject(error);
+          })
+          .catch(() => {
+            if (unauthorizedHandler) {
+              unauthorizedHandler();
+            }
+            return Promise.reject(error);
+          });
+      }
+
       if (unauthorizedHandler) {
         unauthorizedHandler();
       }
@@ -89,23 +191,230 @@ apiClient.interceptors.response.use(
   }
 );
 
+// ==================== AUTHENTICATION RESOURCE METHODS ====================
+
+let inflightRefreshPromise: Promise<AuthRefreshResponse> | null = null;
+
+/**
+ * Resets module-level refresh, CSRF bootstrap, and GET deduplication state (used in isolated unit tests).
+ */
+export function resetRefreshDeduplicationForTesting(): void {
+  inflightRefreshPromise = null;
+  inflightCsrfBootstrapPromise = null;
+  inMemoryCsrfToken = null;
+  resetInFlightGetCacheForTesting();
+}
+
+export { resetInFlightGetCacheForTesting };
+
+function getCurrentTokenScope(): string | null {
+  return tokenGetter ? tokenGetter() : null;
+}
+
+function isCsrfMismatchError(err: unknown): boolean {
+  if (!axios.isAxiosError(err)) {
+    return false;
+  }
+  const status = err.response?.status;
+  const code = (err.response?.data as { error?: { code?: string } } | undefined)
+    ?.error?.code;
+  return status === 403 && code === "CSRF_TOKEN_MISMATCH";
+}
+
+export const AuthApi = {
+  /**
+   * GET /auth/csrf
+   * Bootstraps a session-bound HMAC-signed CSRF token from the backend using the
+   * browser-attached HttpOnly refresh cookie, storing the token strictly in memory.
+   */
+  async bootstrapCsrf(): Promise<string> {
+    try {
+      const res = await apiClient.get<AuthCsrfResponse>("/auth/csrf");
+      const csrfToken = res.data?.csrfToken?.trim();
+      if (!res.data?.success || !csrfToken) {
+        clearInMemoryCsrfToken();
+        throw new Error("Unable to bootstrap session CSRF token.");
+      }
+      setInMemoryCsrfToken(csrfToken);
+      return csrfToken;
+    } catch (err) {
+      clearInMemoryCsrfToken();
+      throw err;
+    }
+  },
+
+  /**
+   * Single-flight deduplicated CSRF bootstrap wrapper.
+   * Prevents StrictMode double-mounts or concurrent startup calls from hitting /auth/csrf twice.
+   */
+  bootstrapCsrfDeduplicated(): Promise<string> {
+    if (!inflightCsrfBootstrapPromise) {
+      inflightCsrfBootstrapPromise = AuthApi.bootstrapCsrf().finally(() => {
+        inflightCsrfBootstrapPromise = null;
+      });
+    }
+    return inflightCsrfBootstrapPromise;
+  },
+
+  /**
+   * POST /auth/refresh
+   * Bootstraps an in-memory session-bound CSRF token when needed, then exchanges the
+   * browser-attached HttpOnly refresh cookie (+ X-CSRF-Token header) for a fresh
+   * 15-minute access JWT, rotated refresh cookie, and rotated CSRF token.
+   */
+  async refresh(): Promise<AuthRefreshResponse> {
+    const executeRefresh = async (
+      csrfToken: string
+    ): Promise<AuthRefreshResponse> => {
+      const res = await apiClient.post<AuthRefreshResponse>(
+        "/auth/refresh",
+        {},
+        {
+          headers: {
+            [CSRF_HEADER_NAME]: csrfToken,
+          },
+        }
+      );
+      if (res.data?.csrfToken && res.data.csrfToken.trim().length > 0) {
+        setInMemoryCsrfToken(res.data.csrfToken);
+      }
+      return res.data;
+    };
+
+    const hadCachedCsrf = Boolean(inMemoryCsrfToken);
+    const csrfToken =
+      inMemoryCsrfToken ?? (await AuthApi.bootstrapCsrfDeduplicated());
+
+    try {
+      return await executeRefresh(csrfToken);
+    } catch (err: unknown) {
+      // If a stale in-memory CSRF token triggered 403 CSRF_TOKEN_MISMATCH (e.g., another tab rotated),
+      // bootstrap a fresh session-bound token once and retry refresh once.
+      if (hadCachedCsrf && isCsrfMismatchError(err)) {
+        clearInMemoryCsrfToken();
+        const refreshedCsrfToken = await AuthApi.bootstrapCsrfDeduplicated();
+        try {
+          return await executeRefresh(refreshedCsrfToken);
+        } catch (retryErr: unknown) {
+          clearInMemoryCsrfToken();
+          throw retryErr;
+        }
+      }
+      clearInMemoryCsrfToken();
+      throw err;
+    }
+  },
+
+  /**
+   * Single-flight deduplicated wrapper around AuthApi.refresh().
+   * Prevents React 18 StrictMode double-mount or concurrent 401 responses from
+   * submitting the same rotating refresh token twice simultaneously.
+   */
+  refreshDeduplicated(): Promise<AuthRefreshResponse> {
+    if (!inflightRefreshPromise) {
+      inflightRefreshPromise = AuthApi.refresh().finally(() => {
+        inflightRefreshPromise = null;
+      });
+    }
+    return inflightRefreshPromise;
+  },
+
+  /**
+   * GET /auth/me
+   * Fetches the authenticated user's profile and active session metadata.
+   */
+  async getMe(): Promise<AuthMeResponse> {
+    const res = await apiClient.get<AuthMeResponse>("/auth/me");
+    return res.data;
+  },
+
+  /**
+   * POST /auth/logout
+   * Revokes the current server session & refresh token family and clears cookies + in-memory CSRF token.
+   */
+  async logout(): Promise<AuthLogoutResponse> {
+    let csrfToken = inMemoryCsrfToken;
+    if (!csrfToken) {
+      try {
+        csrfToken = await AuthApi.bootstrapCsrfDeduplicated();
+      } catch {
+        csrfToken = null;
+      }
+    }
+
+    try {
+      const res = await apiClient.post<AuthLogoutResponse>(
+        "/auth/logout",
+        {},
+        {
+          headers: csrfToken ? { [CSRF_HEADER_NAME]: csrfToken } : {},
+        }
+      );
+      return res.data;
+    } finally {
+      clearInMemoryCsrfToken();
+    }
+  },
+};
+
+export const UserProfileApi = {
+  /**
+   * PATCH /api/v1/users/me/profile
+   * Persists the authenticated user's updated displayName in MongoDB.
+   */
+  async updateProfile(
+    payload: UpdateProfilePayload
+  ): Promise<ApiResponse<UpdateProfileResult>> {
+    const res = await apiClient.patch<ApiResponse<UpdateProfileResult>>(
+      "/api/v1/users/me/profile",
+      {
+        displayName: payload.displayName,
+      }
+    );
+    return res.data;
+  },
+};
+
+export type { AuthUserDto };
+
 // ==================== TYPED RESOURCE METHODS ====================
 
 export const MarketApi = {
   /** Fetch all synthetic indices (NIFTY 50, SENSEX) */
-  async getIndices(): Promise<ApiResponse<MarketIndicesListResult>> {
-    const res = await apiClient.get<ApiResponse<MarketIndicesListResult>>(
-      "/api/v1/market/indices"
+  async getIndices(config?: {
+    signal?: AbortSignal;
+  }): Promise<ApiResponse<MarketIndicesListResult>> {
+    const url = "/api/v1/market/indices";
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<MarketIndicesListResult>>(url, { signal })
+          : await apiClient.get<ApiResponse<MarketIndicesListResult>>(url);
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 
   /** Fetch a single market index by symbol with full constituent breakdown */
-  async getIndex(symbol: string): Promise<ApiResponse<{ index: MarketIndexDetail }>> {
-    const res = await apiClient.get<ApiResponse<{ index: MarketIndexDetail }>>(
-      `/api/v1/market/indices/${encodeURIComponent(symbol)}`
+  async getIndex(
+    symbol: string,
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<{ index: MarketIndexDetail }>> {
+    const url = `/api/v1/market/indices/${encodeURIComponent(symbol)}`;
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<{ index: MarketIndexDetail }>>(url, { signal })
+          : await apiClient.get<ApiResponse<{ index: MarketIndexDetail }>>(url);
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 
   /** Fetch candles for a market index */
@@ -113,12 +422,24 @@ export const MarketApi = {
     symbol: string,
     query?: MarketCandlesQuery
   ): Promise<ApiResponse<MarketIndexCandlesResult>> {
-    const { signal, ...params } = query || {};
-    const res = await apiClient.get<ApiResponse<MarketIndexCandlesResult>>(
-      `/api/v1/market/indices/${encodeURIComponent(symbol)}/candles`,
-      { params, signal }
+    const { signal: callerSignal, ...params } = query || {};
+    const url = `/api/v1/market/indices/${encodeURIComponent(symbol)}/candles`;
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown>
     );
-    return res.data;
+    return inFlightGetDeduplicator.run(
+      key,
+      async (sharedSignal) => {
+        const res = await apiClient.get<ApiResponse<MarketIndexCandlesResult>>(url, {
+          params,
+          signal: callerSignal ? sharedSignal : undefined,
+        });
+        return res.data;
+      },
+      callerSignal
+    );
   },
 
   /** Fetch candles for an equity instrument */
@@ -126,12 +447,24 @@ export const MarketApi = {
     instrumentId: string,
     query?: MarketCandlesQuery
   ): Promise<ApiResponse<InstrumentCandlesResult>> {
-    const { signal, ...params } = query || {};
-    const res = await apiClient.get<ApiResponse<InstrumentCandlesResult>>(
-      `/api/v1/market/instruments/${encodeURIComponent(instrumentId)}/candles`,
-      { params, signal }
+    const { signal: callerSignal, ...params } = query || {};
+    const url = `/api/v1/market/instruments/${encodeURIComponent(instrumentId)}/candles`;
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown>
     );
-    return res.data;
+    return inFlightGetDeduplicator.run(
+      key,
+      async (sharedSignal) => {
+        const res = await apiClient.get<ApiResponse<InstrumentCandlesResult>>(url, {
+          params,
+          signal: callerSignal ? sharedSignal : undefined,
+        });
+        return res.data;
+      },
+      callerSignal
+    );
   },
 };
 
@@ -149,27 +482,63 @@ export const InstrumentsApi = {
   },
 
   /** Get instrument details by ID */
-  async getById(instrumentId: string): Promise<ApiResponse<{ instrument: InstrumentSummary }>> {
-    const res = await apiClient.get<ApiResponse<{ instrument: InstrumentSummary }>>(
-      `/api/v1/instruments/${encodeURIComponent(instrumentId)}`
+  async getById(
+    instrumentId: string,
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<{ instrument: InstrumentSummary }>> {
+    const url = `/api/v1/instruments/${encodeURIComponent(instrumentId)}`;
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<{ instrument: InstrumentSummary }>>(url, {
+              signal,
+            })
+          : await apiClient.get<ApiResponse<{ instrument: InstrumentSummary }>>(url);
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 
   /** Get real-time quote for an instrument */
-  async getQuote(instrumentId: string): Promise<ApiResponse<{ quote: InstrumentQuote }>> {
-    const res = await apiClient.get<ApiResponse<{ quote: InstrumentQuote }>>(
-      `/api/v1/instruments/${encodeURIComponent(instrumentId)}/quote`
+  async getQuote(
+    instrumentId: string,
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<{ quote: InstrumentQuote }>> {
+    const url = `/api/v1/instruments/${encodeURIComponent(instrumentId)}/quote`;
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<{ quote: InstrumentQuote }>>(url, { signal })
+          : await apiClient.get<ApiResponse<{ quote: InstrumentQuote }>>(url);
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 };
 
 export const WatchlistApi = {
   /** Fetch active user's watchlist */
-  async getWatchlist(): Promise<ApiResponse<WatchlistResult>> {
-    const res = await apiClient.get<ApiResponse<WatchlistResult>>("/api/v1/watchlist");
-    return res.data;
+  async getWatchlist(config?: {
+    signal?: AbortSignal;
+  }): Promise<ApiResponse<WatchlistResult>> {
+    const url = "/api/v1/watchlist";
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<WatchlistResult>>(url, { signal })
+          : await apiClient.get<ApiResponse<WatchlistResult>>(url);
+        return res.data;
+      },
+      config?.signal
+    );
   },
 
   /** Add an instrument to user's watchlist */
@@ -203,22 +572,48 @@ export const WatchlistApi = {
 
 export const OrdersApi = {
   /** List user orders */
-  async getOrders(): Promise<ApiResponse<OrdersListResult>> {
-    const res = await apiClient.get<ApiResponse<OrdersListResult>>("/api/v1/orders");
-    return res.data;
+  async getOrders(
+    params?: {
+      practiceAccountId?: string;
+      instrumentId?: string;
+      side?: OrderSide;
+      status?: OrderStatus;
+      page?: number;
+      limit?: number;
+    },
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<OrdersListResult>> {
+    const url = "/api/v1/orders";
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown> | undefined
+    );
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<OrdersListResult>>(url, { params, signal })
+          : await apiClient.get<ApiResponse<OrdersListResult>>(url, { params });
+        return res.data;
+      },
+      config?.signal
+    );
   },
 
-  /** Place a new order (placeholder for Task 5.6) */
-  async placeOrder(payload: {
-    instrumentId: string;
-    side: "BUY" | "SELL";
-    orderType: "MARKET";
-    quantity: number;
-    idempotencyKey?: string;
-  }): Promise<ApiResponse<{ order: unknown }>> {
-    const res = await apiClient.post<ApiResponse<{ order: unknown }>>(
+  /** Place a simulated market order with Idempotency-Key header */
+  async placeOrder(
+    payload: PlaceOrderPayload,
+    idempotencyKey: string
+  ): Promise<ApiResponse<OrderExecutionResult>> {
+    const res = await apiClient.post<ApiResponse<OrderExecutionResult>>(
       "/api/v1/orders",
-      payload
+      payload,
+      {
+        headers: {
+          "Idempotency-Key": idempotencyKey,
+        },
+      }
     );
     return res.data;
   },
@@ -226,44 +621,111 @@ export const OrdersApi = {
 
 export const TradesApi = {
   /** List user trade executions */
-  async getTrades(): Promise<ApiResponse<TradesListResult>> {
-    const res = await apiClient.get<ApiResponse<TradesListResult>>("/api/v1/trades");
-    return res.data;
+  async getTrades(
+    params?: {
+      practiceAccountId?: string;
+      instrumentId?: string;
+      side?: OrderSide;
+      from?: string;
+      to?: string;
+      page?: number;
+      limit?: number;
+    },
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<TradesListResult>> {
+    const url = "/api/v1/trades";
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown> | undefined
+    );
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<TradesListResult>>(url, { params, signal })
+          : await apiClient.get<ApiResponse<TradesListResult>>(url, { params });
+        return res.data;
+      },
+      config?.signal
+    );
   },
 };
 
 export const PortfolioApi = {
-  /** Get holdings */
-  async getHoldings(): Promise<ApiResponse<{ items: PortfolioHoldingDto[] }>> {
-    const res = await apiClient.get<ApiResponse<{ items: PortfolioHoldingDto[] }>>(
-      "/api/v1/portfolio/holdings"
+  /** Get full portfolio (summary and active positions) */
+  async getPortfolio(
+    params?: {
+      practiceAccountId?: string;
+    },
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<PortfolioResponseData>> {
+    const url = "/api/v1/portfolio";
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown> | undefined
     );
-    return res.data;
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<PortfolioResponseData>>(url, { params, signal })
+          : await apiClient.get<ApiResponse<PortfolioResponseData>>(url, { params });
+        return res.data;
+      },
+      config?.signal
+    );
   },
 
-  /** Get open positions */
-  async getPositions(): Promise<ApiResponse<{ items: PortfolioPositionDto[] }>> {
-    const res = await apiClient.get<ApiResponse<{ items: PortfolioPositionDto[] }>>(
-      "/api/v1/portfolio/positions"
+  /** Get specific position by instrument ID */
+  async getPositionByInstrumentId(
+    instrumentId: string,
+    params?: { practiceAccountId?: string },
+    config?: { signal?: AbortSignal }
+  ): Promise<ApiResponse<{ position: PortfolioPositionDto }>> {
+    const url = `/api/v1/portfolio/positions/${encodeURIComponent(instrumentId)}`;
+    const key = buildDedupKey(
+      getCurrentTokenScope(),
+      url,
+      params as Record<string, unknown> | undefined
     );
-    return res.data;
-  },
-
-  /** Get portfolio summary metrics */
-  async getSummary(): Promise<ApiResponse<{ summary: PortfolioSummaryDto }>> {
-    const res = await apiClient.get<ApiResponse<{ summary: PortfolioSummaryDto }>>(
-      "/api/v1/portfolio/summary"
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<{ position: PortfolioPositionDto }>>(url, {
+              params,
+              signal,
+            })
+          : await apiClient.get<ApiResponse<{ position: PortfolioPositionDto }>>(url, {
+              params,
+            });
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 };
 
 export const AccountsApi = {
   /** Get current active practice account details */
-  async getActiveAccount(): Promise<ApiResponse<{ account: PracticeAccountSummaryDto }>> {
-    const res = await apiClient.get<ApiResponse<{ account: PracticeAccountSummaryDto }>>(
-      "/api/v1/accounts/me"
+  async getActiveAccount(config?: {
+    signal?: AbortSignal;
+  }): Promise<ApiResponse<{ account: PracticeAccountSummaryDto }>> {
+    const url = "/api/v1/accounts/active";
+    const key = buildDedupKey(getCurrentTokenScope(), url);
+    return inFlightGetDeduplicator.run(
+      key,
+      async (signal) => {
+        const res = config?.signal
+          ? await apiClient.get<ApiResponse<{ account: PracticeAccountSummaryDto }>>(url, {
+              signal,
+            })
+          : await apiClient.get<ApiResponse<{ account: PracticeAccountSummaryDto }>>(url);
+        return res.data;
+      },
+      config?.signal
     );
-    return res.data;
   },
 };

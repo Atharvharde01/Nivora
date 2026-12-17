@@ -1,0 +1,140 @@
+name: NIVORA Production Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production_deploy:
+        description: "Type DEPLOY-PRODUCTION to confirm deploying main to production"
+        type: string
+        required: true
+      release_notes:
+        description: "Optional short release summary for audit log"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  validate-release-ref:
+    name: Enforce Production Branch & Confirmation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Verify trigger branch is strictly main and confirmation matches
+        env:
+          CURRENT_REF: ${{ github.ref }}
+          CONFIRM_INPUT: ${{ inputs.confirm_production_deploy }}
+        run: |
+          set -euo pipefail
+          if [ "$CURRENT_REF" != "refs/heads/main" ]; then
+            echo "BLOCKED: Production deployments are permitted ONLY from branch 'main'. Current ref: '$CURRENT_REF'." >&2
+            echo "Never deploy 'dashboard' directly to production." >&2
+            exit 1
+          fi
+          if [ "$CONFIRM_INPUT" != "DEPLOY-PRODUCTION" ]; then
+            echo "BLOCKED: Confirmation input must equal 'DEPLOY-PRODUCTION'." >&2
+            exit 1
+          fi
+          echo "Release ref verified: refs/heads/main."
+
+  ci-gates:
+    name: Required CI Gates
+    needs: [validate-release-ref]
+    uses: ./.github/workflows/ci.yml
+
+  security-gate:
+    name: Required Runtime Dependency Gate
+    needs: [validate-release-ref]
+    uses: ./.github/workflows/dependency-audit.yml
+
+  deploy-backend-production:
+    name: Deploy Backend to Render Production (Approval Required)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [ci-gates, security-gate]
+    # Configure Required Reviewers + deployment branch rule ('main' only) on GitHub Environment 'production'
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Trigger Render production deploy hook (if configured)
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_PRODUCTION_DEPLOY_HOOK_URL }}
+          PRODUCTION_API_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RENDER_DEPLOY_HOOK_URL:-}" ]; then
+            {
+              echo "### Render Production Deployment Skipped"
+              echo "- Secret \`RENDER_PRODUCTION_DEPLOY_HOOK_URL\` is not configured in GitHub Environment \`production\`."
+              echo "- Configure Required Reviewers, restrict deployment branch to \`main\`, and add \`RENDER_PRODUCTION_DEPLOY_HOOK_URL\` in **Settings -> Environments -> production**."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "Triggering Render production deploy hook..."
+          HTTP_STATUS="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --request POST "$RENDER_DEPLOY_HOOK_URL")"
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            echo "Render production deploy hook failed with HTTP $HTTP_STATUS" >&2
+            exit 1
+          fi
+          echo "Render production deploy hook accepted (HTTP $HTTP_STATUS)."
+
+          if [ -n "${PRODUCTION_API_URL:-}" ]; then
+            CLEAN_API_URL="${PRODUCTION_API_URL%/}"
+            echo "Waiting up to 180s for production /health/ready..."
+            for attempt in $(seq 1 18); do
+              if curl --silent --fail --max-time 10 "${CLEAN_API_URL}/health/ready" | grep -q '"status":"OK"'; then
+                echo "Production backend /health/ready returned OK on attempt $attempt."
+                exit 0
+              fi
+              sleep 10
+            done
+            echo "Production backend did not become ready within 180 seconds." >&2
+            exit 1
+          fi
+
+  production-read-only-smoke-tests:
+    name: Production Read-Only Health & SPA Smoke Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [deploy-backend-production]
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Run strictly read-only production smoke checks (never mutates financial records)
+        env:
+          SMOKE_MODE: production
+          SMOKE_ALLOW_STAGING_TRADING: "false"
+          SMOKE_BACKEND_URL: ${{ vars.PRODUCTION_API_URL || secrets.PRODUCTION_API_URL }}
+          SMOKE_FRONTEND_URL: ${{ vars.PRODUCTION_FRONTEND_URL || secrets.PRODUCTION_FRONTEND_URL }}
+          SMOKE_DASHBOARD_URL: ${{ vars.PRODUCTION_DASHBOARD_URL || secrets.PRODUCTION_DASHBOARD_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SMOKE_BACKEND_URL:-}" ] && [ -z "${SMOKE_FRONTEND_URL:-}" ] && [ -z "${SMOKE_DASHBOARD_URL:-}" ]; then
+            {
+              echo "### Production Read-Only Smoke Checks Skipped"
+              echo "- None of \`PRODUCTION_API_URL\`, \`PRODUCTION_FRONTEND_URL\`, or \`PRODUCTION_DASHBOARD_URL\` are configured in GitHub Environment \`production\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          node scripts/deployment-smoke-test.mjs

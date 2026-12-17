@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  parseTargetDbCliArg,
   REGISTERED_NIVORA_MODELS,
   runDatabaseInitialization,
 } from "../../../scripts/db-init";
@@ -224,6 +225,57 @@ describe("Milestone 2 & 4 — Database Initialization & Model Inventory (Unit)",
       },
       {
         message: /MONGO_URL database path must be exactly '\/Nivora'/,
+      }
+    );
+  });
+
+  it("safety check: supports explicit --target-db=nivora_staging while strictly rejecting production or mismatched URIs", async () => {
+    assert.equal(parseTargetDbCliArg([]), "Nivora");
+    assert.equal(parseTargetDbCliArg(["--target-db=Nivora"]), "Nivora");
+    assert.equal(
+      parseTargetDbCliArg(["--target-db=nivora_staging"]),
+      "nivora_staging"
+    );
+
+    assert.throws(
+      () => parseTargetDbCliArg(["--target-db=nivora_prod"]),
+      /PREFLIGHT_TARGET_SAFETY_FAILED/
+    );
+    assert.throws(
+      () => parseTargetDbCliArg(["--target-db=zerodha"]),
+      /PREFLIGHT_TARGET_SAFETY_FAILED/
+    );
+
+    // Explicitly targeting nivora_staging MUST still reject a MONGO_URL pointing to /Nivora or /nivora_prod
+    await assert.rejects(
+      async () => {
+        await runDatabaseInitialization({
+          targetDb: "nivora_staging",
+          config: {
+            nodeEnv: "production",
+            isProduction: true,
+            port: 5000,
+            mongoUrl:
+              "mongodb+srv://user:pass@cluster.mongodb.net/nivora_prod?retryWrites=true&w=majority",
+            frontendUrl: "https://www.staging.nivora.example",
+            dashboardUrl: "https://app.staging.nivora.example",
+            allowedOrigins: [
+              "https://www.staging.nivora.example",
+              "https://app.staging.nivora.example",
+            ],
+            otpSecret: "secret32charsminimum_1234567890!",
+            brevoApiKey: "mock-key",
+            brevoSenderEmail: "noreply@nivora.example",
+            brevoSenderName: "NIVORA",
+            jwtAccessSecret: "secret32charsminimum_1234567890!",
+            jwtIssuer: "nivora-api",
+            jwtAudience: "nivora-client",
+          },
+          verbose: false,
+        });
+      },
+      {
+        message: /MONGO_URL database path must be exactly '\/nivora_staging'/,
       }
     );
   });

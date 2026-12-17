@@ -10,9 +10,16 @@ import { OtpService } from "../../modules/auth/otp.service";
 import { AuthService } from "../../modules/auth/auth.service";
 import { MockEmailService } from "../../modules/auth/email.service";
 import {
+  createApiV1AuthFailureRateLimiter,
+  createAuthenticatedReadRateLimiter,
+  createMarketDataReadRateLimiter,
   createStandardRateLimiter,
   sanitizeForLogging,
+  userOrIpKeyGenerator,
 } from "../../shared/security";
+import { ShortLivedTtlCache } from "../../shared/cache/ttl-cache";
+import { MarketDataController } from "../../modules/market-indices/market-data.controller";
+import { InstrumentController } from "../../modules/instruments/instrument.controller";
 import {
   validateCsrfProtection,
   generateCsrfToken,
@@ -313,6 +320,276 @@ describe("Task 30 — API Security, Rate Limiting & Correlation (Integration)", 
       assert.equal(sanitized.nested.refreshToken, "[REDACTED]");
       assert.equal(sanitized.nested.authorization, "[REDACTED]");
       assert.equal(sanitized.nested.safeField, "safe_value");
+    });
+  });
+
+  describe("7. Phase 6.2 Stabilization — Tiered Rate Limiting, Per-User Isolation, IP Spoofing & Shared Market Cache", () => {
+    it("isolates per-user quotas so User A hitting 429 never blocks User B on the same IP", async () => {
+      const testApp = express();
+      testApp.set("trust proxy", false);
+
+      // Simulate authMiddleware attaching req.user._id from a test header
+      testApp.use((req: Request, _res: Response, next) => {
+        const uid = req.headers["x-test-user-id"];
+        if (typeof uid === "string" && uid.trim()) {
+          (req as any).user = { _id: { toString: () => uid.trim() } };
+        }
+        next();
+      });
+
+      const perUserMarketLimiter = createMarketDataReadRateLimiter(3, 60 * 1000);
+      testApp.get("/market-read", perUserMarketLimiter, (_req: Request, res: Response) => {
+        res.status(200).json({ success: true });
+      });
+
+      const testServer = testApp.listen(0);
+      const addr = testServer.address();
+      if (!addr || typeof addr === "string") throw new Error("Addr failed");
+      const url = `http://127.0.0.1:${addr.port}`;
+
+      try {
+        // Exhaust User A's quota (3 allowed, 4th -> 429)
+        for (let i = 0; i < 3; i++) {
+          const res = await fetch(`${url}/market-read`, {
+            headers: { "x-test-user-id": "user-alpha" },
+          });
+          assert.equal(res.status, 200);
+          assert.ok(res.headers.get("ratelimit-limit"));
+          assert.ok(res.headers.get("ratelimit-remaining") !== null);
+        }
+
+        const userABlocked = await fetch(`${url}/market-read`, {
+          headers: { "x-test-user-id": "user-alpha" },
+        });
+        assert.equal(userABlocked.status, 429);
+        const retryAfter = Number(userABlocked.headers.get("retry-after"));
+        assert.ok(retryAfter >= 1 && retryAfter <= 60);
+
+        // User B on the EXACT same IP (127.0.0.1) must still succeed!
+        const userBAllowed = await fetch(`${url}/market-read`, {
+          headers: { "x-test-user-id": "user-beta" },
+        });
+        assert.equal(userBAllowed.status, 200);
+      } finally {
+        testServer.close();
+      }
+    });
+
+    it("prevents forged X-Forwarded-For headers from bypassing IP rate limiting when trust proxy is false", async () => {
+      const testApp = express();
+      testApp.set("trust proxy", false);
+
+      const strictIpLimiter = createStandardRateLimiter({
+        windowMs: 60 * 1000,
+        max: 2,
+        message: "Strict IP limit hit.",
+      });
+      testApp.post("/auth/otp/request", strictIpLimiter, (_req: Request, res: Response) => {
+        res.status(200).json({ ok: true });
+      });
+
+      const testServer = testApp.listen(0);
+      const addr = testServer.address();
+      if (!addr || typeof addr === "string") throw new Error("Addr failed");
+      const url = `http://127.0.0.1:${addr.port}`;
+
+      try {
+        // Send requests with rotating forged X-Forwarded-For values
+        const r1 = await fetch(`${url}/auth/otp/request`, {
+          method: "POST",
+          headers: { "X-Forwarded-For": "203.0.113.10" },
+        });
+        assert.equal(r1.status, 200);
+
+        const r2 = await fetch(`${url}/auth/otp/request`, {
+          method: "POST",
+          headers: { "X-Forwarded-For": "203.0.113.11" },
+        });
+        assert.equal(r2.status, 200);
+
+        // 3rd request MUST still be blocked with 429 despite a brand-new forged IP header
+        const r3 = await fetch(`${url}/auth/otp/request`, {
+          method: "POST",
+          headers: { "X-Forwarded-For": "198.51.100.99" },
+        });
+        assert.equal(r3.status, 429);
+        assert.ok(r3.headers.get("retry-after"));
+      } finally {
+        testServer.close();
+      }
+    });
+
+    it("blocks unauthenticated 401 floods via apiV1AuthFailureRateLimiter while letting valid reads pass", async () => {
+      const testApp = express();
+      testApp.set("trust proxy", false);
+
+      const authFailureGuard = createApiV1AuthFailureRateLimiter(2, 60 * 1000);
+      const readLimiter = createAuthenticatedReadRateLimiter(50, 60 * 1000);
+
+      testApp.use("/api/v1", authFailureGuard);
+      testApp.get(
+        "/api/v1/orders",
+        (req: Request, res: Response, next) => {
+          if (req.headers.authorization === "Bearer valid-token") {
+            (req as any).user = { _id: { toString: () => "user-1" } };
+            next();
+            return;
+          }
+          res.status(401).json({ success: false, error: { code: "UNAUTHORIZED" } });
+        },
+        readLimiter,
+        (_req: Request, res: Response) => {
+          res.status(200).json({ success: true, data: { items: [] } });
+        }
+      );
+
+      const testServer = testApp.listen(0);
+      const addr = testServer.address();
+      if (!addr || typeof addr === "string") throw new Error("Addr failed");
+      const url = `http://127.0.0.1:${addr.port}`;
+
+      try {
+        // Legitimate authenticated reads succeed without incrementing failure counter
+        for (let i = 0; i < 4; i++) {
+          const okRes = await fetch(`${url}/api/v1/orders`, {
+            headers: { Authorization: "Bearer valid-token" },
+          });
+          assert.equal(okRes.status, 200);
+        }
+
+        // Unauthenticated 401 floods hit 429 after 2 failed attempts
+        const f1 = await fetch(`${url}/api/v1/orders`);
+        assert.equal(f1.status, 401);
+        const f2 = await fetch(`${url}/api/v1/orders`);
+        assert.equal(f2.status, 401);
+        const f3 = await fetch(`${url}/api/v1/orders`);
+        assert.equal(f3.status, 429);
+      } finally {
+        testServer.close();
+      }
+    });
+
+    it("caches shared market data snapshots with TTL expiry without storing any user-specific data", async () => {
+      const cache = new ShortLivedTtlCache<{ price: number }>({
+        defaultTtlMs: 2000,
+        maxEntries: 2,
+      });
+      cache.set("k1", { price: 100 }, 2000, 10_000);
+      assert.deepEqual(cache.get("k1", 11_500), { price: 100 });
+      assert.equal(cache.get("k1", 12_001), undefined);
+
+      // Verify MarketDataController caches shared indices within TTL and does not leak user identity
+      let serviceCalls = 0;
+      const fakeMarketService = {
+        listMarketIndices: async () => {
+          serviceCalls += 1;
+          return [
+            {
+              symbol: "NIFTY50",
+              name: "NIFTY 50",
+              currentValue: 2400000 + serviceCalls * 100,
+            },
+          ];
+        },
+      } as any;
+
+      const controller = new MarketDataController({
+        marketDataService: fakeMarketService,
+        indicesCacheTtlMs: 5000,
+      });
+
+      const payloads: any[] = [];
+      const makeRes = () => {
+        const resHeaders: Record<string, string> = {};
+        return {
+          setHeader(k: string, v: string) {
+            resHeaders[k] = v;
+          },
+          status(_code: number) {
+            return {
+              json(body: any) {
+                payloads.push(body);
+              },
+            };
+          },
+        } as unknown as Response;
+      };
+
+      // User A calls listIndices -> service queried once
+      await controller.listIndices(
+        { user: { _id: "user-a", email: "a@example.com" } } as any,
+        makeRes(),
+        () => {}
+      );
+      // User B calls listIndices within TTL -> served from shared market cache, zero user fields present
+      await controller.listIndices(
+        { user: { _id: "user-b", email: "b@example.com" } } as any,
+        makeRes(),
+        () => {}
+      );
+
+      assert.equal(serviceCalls, 1);
+      assert.equal(payloads.length, 2);
+      assert.deepEqual(payloads[0], payloads[1]);
+      assert.equal(JSON.stringify(payloads[1]).includes("user-a"), false);
+      assert.equal(JSON.stringify(payloads[1]).includes("a@example.com"), false);
+
+      // Verify InstrumentController quote cache isolates errors/IDs cleanly
+      let quoteCalls = 0;
+      const validOid = "664000000000000000000010";
+      const instrumentController = new InstrumentController({
+        quoteService: {
+          getQuoteByInstrumentId: async () => {
+            quoteCalls += 1;
+            return {
+              instrumentId: validOid,
+              symbol: "RELIANCE",
+              lastPricePaise: 250000,
+            };
+          },
+        } as any,
+        quoteCacheTtlMs: 5000,
+      });
+
+      const quotePayloads: any[] = [];
+      const makeQuoteRes = () =>
+        ({
+          setHeader() {},
+          status() {
+            return {
+              json(body: any) {
+                quotePayloads.push(body);
+              },
+            };
+          },
+        }) as unknown as Response;
+
+      await instrumentController.getInstrumentQuote(
+        { params: { instrumentId: validOid } } as any,
+        makeQuoteRes(),
+        () => {}
+      );
+      await instrumentController.getInstrumentQuote(
+        { params: { instrumentId: validOid } } as any,
+        makeQuoteRes(),
+        () => {}
+      );
+      assert.equal(quoteCalls, 1);
+      assert.equal(quotePayloads.length, 2);
+      assert.equal(userOrIpKeyGenerator({ user: { _id: { toString: () => "abc" } } } as any), "usr_abc");
+    });
+
+    it("exposes RateLimit-* and Retry-After headers and sets CORS maxAge on preflight", async () => {
+      const res = await fetch(`${baseUrl}/api/v1/market/indices`, {
+        method: "OPTIONS",
+        headers: {
+          Origin: ALLOWED_ORIGIN,
+          "Access-Control-Request-Method": "GET",
+          "Access-Control-Request-Headers": "Authorization",
+        },
+      });
+      assert.equal(res.status, 204);
+      assert.equal(res.headers.get("access-control-max-age"), "600");
     });
   });
 });
