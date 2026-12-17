@@ -4,6 +4,12 @@ import http from "node:http";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { createApp } from "../../app";
+import {
+  connectDatabase,
+  DatabaseConnectionError,
+  getMongoRuntimeDiagnostics,
+  parseMongoConnectionDiagnostics,
+} from "../../config/database";
 import { EnvConfigValidationError, loadEnvConfig } from "../../config/env";
 import { AuthController } from "../../modules/auth/auth.controller";
 import { AuthService } from "../../modules/auth/auth.service";
@@ -27,7 +33,7 @@ const ROOT_VERCEL_JSON_PATH = path.join(REPO_ROOT, "vercel.json");
 const DIST_DIR = path.join(REPO_ROOT, "dist");
 
 const SINGLE_ORIGIN = "https://nivora-demo.vercel.app";
-const RENDER_BACKEND_ORIGIN = "https://nivora-backend.onrender.com";
+const RENDER_BACKEND_ORIGIN = "https://nivora-3it1.onrender.com";
 const EVIL_ORIGIN = "https://evil.example";
 
 const FORBIDDEN_DIST_PATTERNS = [
@@ -519,6 +525,124 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
         err instanceof EnvConfigValidationError &&
         err.errors.some((e) => e.includes("COOKIE_SECURE"))
     );
+
+    // Reject empty database path (prevents silent MongoDB driver fallback to 'test') and explicit '/test'
+    for (const badMongoUrl of [
+      "mongodb+srv://user:pass@nivora.1kgkkb3.mongodb.net/?retryWrites=true&w=majority",
+      "mongodb+srv://user:pass@nivora.1kgkkb3.mongodb.net/",
+      "mongodb+srv://user:pass@nivora.1kgkkb3.mongodb.net",
+      "mongodb+srv://user:pass@nivora.1kgkkb3.mongodb.net/test?retryWrites=true&w=majority",
+      "mongodb+srv://user:pass@nivora.1kgkkb3.mongodb.net/TEST",
+    ]) {
+      assert.throws(
+        () =>
+          loadEnvConfig({
+            ...baseProdEnv,
+            MONGO_URL: badMongoUrl,
+          }),
+        (err: unknown) =>
+          err instanceof EnvConfigValidationError &&
+          err.errors.some((e) => e.includes("MONGO_URL"))
+      );
+    }
+  });
+
+  it("extracts credential-free MongoDB diagnostics, forwards explicit dbName, and blocks test/mismatched DB in production", async () => {
+    const sampleUri =
+      "mongodb+srv://nivora_app:SuperSecretPass123@nivora.1kgkkb3.mongodb.net/Nivora?retryWrites=true&w=majority";
+    const parsed = parseMongoConnectionDiagnostics(sampleUri);
+    assert.deepEqual(parsed, {
+      host: "nivora.1kgkkb3.mongodb.net",
+      configuredDatabaseName: "Nivora",
+    });
+    const serialized = JSON.stringify(parsed);
+    assert.ok(!serialized.includes("SuperSecretPass123"));
+    assert.ok(!serialized.includes("nivora_app"));
+    assert.ok(!serialized.includes("retryWrites"));
+
+    const emptyDbParsed = parseMongoConnectionDiagnostics(
+      "mongodb+srv://nivora_app:SuperSecretPass123@nivora.1kgkkb3.mongodb.net/?retryWrites=true&w=majority"
+    );
+    assert.equal(emptyDbParsed.host, "nivora.1kgkkb3.mongodb.net");
+    assert.equal(emptyDbParsed.configuredDatabaseName, null);
+
+    // Explicitly passes dbName='Nivora' to connectFn and verifies connected DB matches
+    let capturedOptions: Record<string, unknown> | undefined;
+    const fakeConnected = {
+      connection: {
+        name: "Nivora",
+        readyState: 1,
+        db: { databaseName: "Nivora" },
+      },
+      disconnect: async () => {},
+    } as unknown as typeof import("mongoose");
+
+    await connectDatabase(sampleUri, true, async (_uri, options) => {
+      capturedOptions = options as Record<string, unknown>;
+      return fakeConnected;
+    });
+    assert.equal(capturedOptions?.dbName, "Nivora");
+    assert.equal(capturedOptions?.autoIndex, false);
+    assert.equal(capturedOptions?.autoCreate, false);
+
+    const runtimeDiag = getMongoRuntimeDiagnostics(
+      sampleUri,
+      fakeConnected.connection
+    );
+    assert.deepEqual(runtimeDiag, {
+      host: "nivora.1kgkkb3.mongodb.net",
+      configuredDatabaseName: "Nivora",
+      connectedDatabaseName: "Nivora",
+      readyState: 1,
+      ready: true,
+    });
+
+    // Rejects missing or 'test' DB in production before calling connectFn
+    for (const badUri of [
+      "mongodb+srv://nivora_app:SuperSecretPass123@nivora.1kgkkb3.mongodb.net/?retryWrites=true&w=majority",
+      "mongodb+srv://nivora_app:SuperSecretPass123@nivora.1kgkkb3.mongodb.net/test",
+    ]) {
+      let called = false;
+      await assert.rejects(
+        () =>
+          connectDatabase(badUri, true, async () => {
+            called = true;
+            return fakeConnected;
+          }),
+        (err: unknown) =>
+          err instanceof DatabaseConnectionError &&
+          err.category === "CONFIGURATION" &&
+          !err.message.includes("SuperSecretPass123")
+      );
+      assert.equal(called, false);
+    }
+
+    // Disconnects and fails closed if production connects to an unexpected DB (e.g. 'test')
+    let disconnected = false;
+    await assert.rejects(
+      () =>
+        connectDatabase(sampleUri, true, async () => ({
+          connection: {
+            name: "test",
+            readyState: 1,
+            db: { databaseName: "test" },
+          },
+          disconnect: async () => {
+            disconnected = true;
+          },
+        } as unknown as typeof import("mongoose"))),
+      (err: unknown) =>
+        err instanceof DatabaseConnectionError && err.category === "CONFIGURATION"
+    );
+    assert.equal(disconnected, true);
+
+    // Public /health/ready response returns 200 OK without leaking URI/credentials/hostname
+    const readyRes = await fetch(`${proxyBaseUrl}/health/ready`);
+    assert.equal(readyRes.status, 200);
+    const readyText = await readyRes.text();
+    assert.match(readyText, /"database":"connected"/);
+    assert.ok(!readyText.includes("mongodb"));
+    assert.ok(!readyText.includes("127.0.0.1"));
   });
 
   it("executes full same-origin OTP, CSRF bootstrap, refresh rotation, portfolio API, reload, and logout through the reverse proxy", async () => {

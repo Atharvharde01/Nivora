@@ -8,7 +8,7 @@ Every variable below is verified directly against source code (`backend/src/conf
 
 | Layer | Local | Hosted Demo (Single-Origin Vercel + Render) | Future Isolated Production |
 |---|---|---|---|
-| **Backend URL** | `http://localhost:5000` | `https://nivora-backend.onrender.com` *(proxied via Vercel)* | `https://api.<owned-domain>` *(or dedicated Render proxy)* |
+| **Backend URL** | `http://localhost:5000` | `https://nivora-3it1.onrender.com` *(proxied via Vercel)* | `https://api.<owned-domain>` *(or dedicated Render proxy)* |
 | **Frontend URL** | `http://localhost:3000` | `https://nivora-demo.vercel.app` | `https://www.<owned-domain>` |
 | **Dashboard URL** | `http://localhost:3001` | `https://nivora-demo.vercel.app/dashboard` | `https://app.<owned-domain>` *(or `/dashboard`)* |
 | **MongoDB Atlas DB** | Existing `Nivora` DB | Existing `Nivora` DB (`nivora_app`) — *back up before sharing publicly* | Dedicated `nivora_prod` DB/cluster |
@@ -24,7 +24,7 @@ Every variable below is verified directly against source code (`backend/src/conf
 |---|---|---|---|---|---|
 | `NODE_ENV` | No | `development` | `production` | `production` | Must be `development`, `test`, or `production` |
 | `PORT` | No | `5000` | Auto-injected by Render | Auto-injected by Render | Integer `1–65535` (defaults to `5000`) |
-| `MONGO_URL` | **YES** | Existing `Nivora` Atlas URI | Existing `Nivora` Atlas URI (`nivora_app`) | Prod Atlas URI (dedicated user) | Valid `mongodb://` or `mongodb+srv://`, replica-set required |
+| `MONGO_URL` | **YES** | Existing `Nivora` Atlas URI | Existing `Nivora` Atlas URI (`nivora_app`) | Prod Atlas URI (dedicated user) | Valid `mongodb://` or `mongodb+srv://`, replica-set required; production requires explicit non-`test` DB path (e.g. `/Nivora`) |
 | `FRONTEND_URL` | No | `http://localhost:3000` | `https://nivora-demo.vercel.app` | `https://<prod-frontend>` | HTTPS non-localhost origin in production; no path/trailing slash |
 | `DASHBOARD_URL` | No | `http://localhost:3001` | `https://nivora-demo.vercel.app` *(NO `/dashboard`)* | `https://<prod-dashboard>` | HTTPS non-localhost origin in production; no path/trailing slash |
 | `OTP_HMAC_SECRET` | **YES** | Dev 32+ char key | Unique random 64-hex key | Unique random 64-hex key | Required `>= 32` chars when `NODE_ENV=production` |

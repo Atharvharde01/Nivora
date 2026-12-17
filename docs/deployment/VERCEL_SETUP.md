@@ -2,11 +2,11 @@
 
 NIVORA deploys **one unified Vercel project** from the GitHub repository (`https://github.com/Atharvharde01/Nivora`) using the repository root (`.`), root [`vercel.json`](../../vercel.json), and [`scripts/build-vercel.mjs`](../../scripts/build-vercel.mjs).
 
-Both React apps share one Vercel origin (no custom domain purchase required for the hosted demo, e.g. `https://nivora-demo.vercel.app`), while API requests are reverse-proxied internally to the Render backend (`https://nivora-backend.onrender.com`):
+Both React apps share one Vercel origin (no custom domain purchase required for the hosted demo, e.g. `https://nivora-demo.vercel.app`), while API requests are reverse-proxied internally to the Render backend (`https://nivora-3it1.onrender.com`):
 
 - **Public Frontend (`frontend/`):** `/` -> `dist/index.html`, `dist/static/*`
 - **Trading Dashboard (`dashboard/`):** `/dashboard` -> `dist/dashboard/index.html`, `dist/dashboard/static/*`
-- **Backend API (Render proxy):** `/auth/*`, `/api/*`, `/health`, `/health/*` -> `https://nivora-backend.onrender.com/...`
+- **Backend API (Render proxy):** `/auth/*`, `/api/*`, `/health`, `/health/*` -> `https://nivora-3it1.onrender.com/...`
 
 ---
 
@@ -24,7 +24,7 @@ Both React apps share one Vercel origin (no custom domain purchase required for 
 | **Output Directory** | `dist` |
 | **Production Branch** | `main` *(preview/staging builds run from `dashboard`)* |
 
-> **Match Your Render Hostname:** Vercel declarative `rewrites` cannot interpolate environment variables. If your Render service hostname differs from `https://nivora-backend.onrender.com`, update the 4 external rewrite `destination` URLs in root `vercel.json` before deploying.
+> **Match Your Render Hostname:** Vercel declarative `rewrites` cannot interpolate environment variables. If your Render service hostname differs from `https://nivora-3it1.onrender.com`, update the 4 external rewrite `destination` URLs in root `vercel.json` before deploying.
 
 ---
 
@@ -42,10 +42,10 @@ Both React apps share one Vercel origin (no custom domain purchase required for 
 
 Vercel checks static files in `dist/` before evaluating `rewrites`, so `/static/*`, `/dashboard/static/*`, and `/dashboard/nivora-logo.svg` are served directly with `cleanUrls: false` and `trailingSlash: false`:
 
-1. `/auth/:path*` -> `https://nivora-backend.onrender.com/auth/:path*`
-2. `/api/:path*` -> `https://nivora-backend.onrender.com/api/:path*`
-3. `/health` -> `https://nivora-backend.onrender.com/health`
-4. `/health/:path*` -> `https://nivora-backend.onrender.com/health/:path*`
+1. `/auth/:path*` -> `https://nivora-3it1.onrender.com/auth/:path*`
+2. `/api/:path*` -> `https://nivora-3it1.onrender.com/api/:path*`
+3. `/health` -> `https://nivora-3it1.onrender.com/health`
+4. `/health/:path*` -> `https://nivora-3it1.onrender.com/health/:path*`
 5. `/dashboard` -> `/dashboard/index.html`
 6. `/dashboard/:path*` -> `/dashboard/index.html`
 7. `/(.*)` -> `/index.html`

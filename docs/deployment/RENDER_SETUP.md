@@ -3,7 +3,7 @@
 ## 1. Service Configuration (Hosted Demo & Future Separate Production)
 
 For the **current single-origin hosted demo**, create one Render Web Service:
-- **Hosted Demo Backend:** `nivora-backend` -> `https://nivora-backend.onrender.com` (branch: `dashboard`, **Auto-Deploy: Off** — triggered manually or via GitHub Actions after CI passes).
+- **Hosted Demo Backend:** `nivora-backend` -> `https://nivora-3it1.onrender.com` (branch: `dashboard`, **Auto-Deploy: Off** — triggered manually or via GitHub Actions after CI passes).
 - **Future Dedicated Production:** Create a separate Render Web Service (e.g. `nivora-backend-production`, branch `main`, **Auto-Deploy: Off**) with its own dedicated production database and secrets before serving external production traffic.
 
 | Setting | Verified Value |
@@ -22,7 +22,8 @@ For the **current single-origin hosted demo**, create one Render Web Service:
 > - Never run `npm run db:init` automatically in the Render build or start command.
 > - Backend binds explicitly to `0.0.0.0` and listens on `process.env.PORT` automatically injected by Render (local development port remains `5000`).
 > - Set **both** `FRONTEND_URL` and `DASHBOARD_URL` to the exact Vercel origin (e.g. `https://nivora-demo.vercel.app`) with **no trailing slash and no `/dashboard` path**.
-> - If your Render hostname differs from `https://nivora-backend.onrender.com`, update the 4 external rewrite `destination` URLs in root `vercel.json` to match.
+> - `MONGO_URL` **must** include an explicit database path (e.g. `/Nivora?retryWrites=true&w=majority`). In production, startup rejects an empty database path (which would silently default to `test`) or `/test`, and forwards `dbName` explicitly to Mongoose.
+> - If your Render hostname differs from `https://nivora-3it1.onrender.com`, update the 4 external rewrite `destination` URLs in root `vercel.json` to match.
 > - Copy the service's static outbound IP ranges from Render -> **Connect -> Outbound** and add them to MongoDB Atlas **Network Access** instead of permanently using `0.0.0.0/0`.
 
 ---

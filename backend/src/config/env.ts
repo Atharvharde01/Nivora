@@ -113,7 +113,8 @@ function isValidPercentEncoded(value: string): boolean {
 }
 
 function validateMongoUrl(
-  rawMongoUrl: string | undefined
+  rawMongoUrl: string | undefined,
+  isProduction = false
 ): { valid: true; value: string } | { valid: false; error: string } {
   if (!rawMongoUrl || !rawMongoUrl.trim()) {
     return {
@@ -356,6 +357,8 @@ function validateMongoUrl(
     }
   }
 
+  let decodedDbName = "";
+
   if (pathAndQuery) {
     let rawDbName = "";
     let rawQuery: string | undefined;
@@ -389,7 +392,7 @@ function validateMongoUrl(
         };
       }
 
-      const decodedDbName = decodeURIComponent(rawDbName);
+      decodedDbName = decodeURIComponent(rawDbName);
       if (/[\/\\" $\0]/.test(decodedDbName)) {
         return {
           valid: false,
@@ -429,6 +432,23 @@ function validateMongoUrl(
           };
         }
       }
+    }
+  }
+
+  if (isProduction) {
+    if (!decodedDbName) {
+      return {
+        valid: false,
+        error:
+          "MONGO_URL must include an explicit database name in production (for example, '/Nivora') to prevent defaulting to 'test'.",
+      };
+    }
+    if (decodedDbName.toLowerCase() === "test") {
+      return {
+        valid: false,
+        error:
+          "MONGO_URL must not target the 'test' database in production (for example, use '/Nivora').",
+      };
     }
   }
 
@@ -779,7 +799,7 @@ export function loadEnvConfig(
     errors.push(portResult.error);
   }
 
-  const mongoResult = validateMongoUrl(env.MONGO_URL);
+  const mongoResult = validateMongoUrl(env.MONGO_URL, isProduction);
   if (!mongoResult.valid) {
     errors.push(mongoResult.error);
   }

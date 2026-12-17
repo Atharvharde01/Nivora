@@ -6,10 +6,28 @@ import mongoose, { ConnectOptions } from "mongoose";
  */
 export type DatabaseErrorCategory =
   | "AUTHENTICATION"
+  | "CONFIGURATION"
   | "SERVER_SELECTION"
   | "NETWORK"
   | "TIMEOUT"
   | "UNKNOWN";
+
+/**
+ * Credential-free MongoDB URI metadata safe for server startup diagnostics.
+ */
+export interface SafeMongoUriDiagnostics {
+  readonly host: string;
+  readonly configuredDatabaseName: string | null;
+}
+
+/**
+ * Credential-free MongoDB runtime connection diagnostics safe for server startup logs.
+ */
+export interface SafeMongoRuntimeDiagnostics extends SafeMongoUriDiagnostics {
+  readonly connectedDatabaseName: string | null;
+  readonly readyState: number;
+  readonly ready: boolean;
+}
 
 /**
  * Strongly typed Mongoose connection options used by NIVORA.
@@ -37,6 +55,7 @@ export interface HardenedMongoConnectionOptions extends ConnectOptions {
   readonly waitQueueTimeoutMS: number;
   readonly autoIndex: boolean;
   readonly autoCreate: boolean;
+  readonly dbName?: string;
 }
 
 /**
@@ -145,13 +164,83 @@ export function createDatabaseConnectionError(
 }
 
 /**
+ * Extracts only the host(s) and configured database name from a MongoDB URI.
+ * Never returns usernames, passwords, query parameters, or the raw connection string.
+ */
+export function parseMongoConnectionDiagnostics(
+  mongoUrl: string
+): SafeMongoUriDiagnostics {
+  const trimmed = mongoUrl.trim();
+  const schemeMatch = /^mongodb(?:\+srv)?:\/\//i.exec(trimmed);
+  if (!schemeMatch) {
+    return { host: "unknown", configuredDatabaseName: null };
+  }
+
+  const remainder = trimmed.slice(schemeMatch[0].length);
+  const slashIdx = remainder.indexOf("/");
+  const queryIdx = remainder.indexOf("?");
+  let authorityEndIdx = remainder.length;
+  if (slashIdx !== -1 && queryIdx !== -1) {
+    authorityEndIdx = Math.min(slashIdx, queryIdx);
+  } else if (slashIdx !== -1) {
+    authorityEndIdx = slashIdx;
+  } else if (queryIdx !== -1) {
+    authorityEndIdx = queryIdx;
+  }
+
+  const authority = remainder.slice(0, authorityEndIdx);
+  const atIdx = authority.lastIndexOf("@");
+  const host = (atIdx === -1 ? authority : authority.slice(atIdx + 1)).trim() || "unknown";
+
+  let configuredDatabaseName: string | null = null;
+  if (slashIdx !== -1 && (queryIdx === -1 || slashIdx < queryIdx)) {
+    const afterSlash = remainder.slice(slashIdx + 1);
+    const qInPath = afterSlash.indexOf("?");
+    const rawDb = qInPath === -1 ? afterSlash : afterSlash.slice(0, qInPath);
+    if (rawDb.trim()) {
+      try {
+        configuredDatabaseName = decodeURIComponent(rawDb.trim()) || null;
+      } catch {
+        configuredDatabaseName = null;
+      }
+    }
+  }
+
+  return Object.freeze({ host, configuredDatabaseName });
+}
+
+/**
+ * Returns credential-free runtime MongoDB diagnostics safe for startup logs.
+ */
+export function getMongoRuntimeDiagnostics(
+  mongoUrl: string,
+  connection: Pick<mongoose.Connection, "name" | "readyState"> & {
+    db?: { databaseName?: string } | null;
+  } = mongoose.connection
+): SafeMongoRuntimeDiagnostics {
+  const uriDiag = parseMongoConnectionDiagnostics(mongoUrl);
+  const connectedDatabaseName =
+    connection.db?.databaseName || connection.name || null;
+  const readyState = connection.readyState;
+
+  return Object.freeze({
+    host: uriDiag.host,
+    configuredDatabaseName: uriDiag.configuredDatabaseName,
+    connectedDatabaseName,
+    readyState,
+    ready: readyState === 1,
+  });
+}
+
+/**
  * Returns the hardened Mongoose connection options for the given environment mode.
  * Does not override URI-level writeConcern, retryWrites, or readPreference.
  */
 export function getMongoConnectionOptions(
-  isProduction: boolean
+  isProduction: boolean,
+  dbName?: string
 ): Readonly<HardenedMongoConnectionOptions> {
-  return Object.freeze({
+  const base: HardenedMongoConnectionOptions = {
     serverSelectionTimeoutMS: 10_000,
     connectTimeoutMS: 10_000,
     maxPoolSize: 25,
@@ -160,11 +249,15 @@ export function getMongoConnectionOptions(
     waitQueueTimeoutMS: 10_000,
     autoIndex: !isProduction,
     autoCreate: !isProduction,
-  });
+    ...(dbName ? { dbName } : {}),
+  };
+  return Object.freeze(base);
 }
 
 /**
  * Establishes the initial Mongoose connection using hardened connection options.
+ * Explicitly forwards the URI's database name as `dbName` and blocks implicit or
+ * explicit connections to the `test` database in production.
  * Throws a sanitized `DatabaseConnectionError` if the connection fails.
  */
 export async function connectDatabase(
@@ -175,11 +268,42 @@ export async function connectDatabase(
     options?: ConnectOptions
   ) => Promise<typeof mongoose> = mongoose.connect
 ): Promise<typeof mongoose> {
-  const options = getMongoConnectionOptions(isProduction);
+  const { configuredDatabaseName } = parseMongoConnectionDiagnostics(mongoUrl);
+
+  if (
+    isProduction &&
+    (!configuredDatabaseName || configuredDatabaseName.toLowerCase() === "test")
+  ) {
+    throw new DatabaseConnectionError("CONFIGURATION");
+  }
+
+  const options = getMongoConnectionOptions(
+    isProduction,
+    configuredDatabaseName ?? undefined
+  );
+
+  let connected: typeof mongoose;
   try {
-    return await connectFn(mongoUrl, options);
+    connected = await connectFn(mongoUrl, options);
   } catch (err: unknown) {
     throw createDatabaseConnectionError(err);
   }
+
+  if (isProduction && connected?.connection) {
+    const actualDbName =
+      connected.connection.db?.databaseName || connected.connection.name || null;
+    if (
+      actualDbName &&
+      (actualDbName.toLowerCase() === "test" ||
+        (configuredDatabaseName && actualDbName !== configuredDatabaseName))
+    ) {
+      if (typeof connected.disconnect === "function") {
+        await connected.disconnect().catch(() => {});
+      }
+      throw new DatabaseConnectionError("CONFIGURATION");
+    }
+  }
+
+  return connected;
 }
 

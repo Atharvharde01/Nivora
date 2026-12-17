@@ -4,6 +4,8 @@ import { createApp } from "./src/app";
 import {
   connectDatabase,
   DatabaseConnectionError,
+  getMongoRuntimeDiagnostics,
+  parseMongoConnectionDiagnostics,
 } from "./src/config/database";
 import { loadEnvConfig, EnvConfig } from "./src/config/env";
 import { BrevoEmailService } from "./src/modules/auth/email.service";
@@ -153,9 +155,15 @@ let isShuttingDown = false;
 
 async function startServer(): Promise<void> {
   try {
-    console.log("Connecting to MongoDB...");
-    await connectDatabase(config.mongoUrl, config.isProduction);
-    console.log("MongoDB connection established successfully.");
+    const preDiag = parseMongoConnectionDiagnostics(config.mongoUrl);
+    console.log(
+      `Connecting to MongoDB [host=${preDiag.host}, configuredDb=${preDiag.configuredDatabaseName ?? "none"}]...`
+    );
+    const connected = await connectDatabase(config.mongoUrl, config.isProduction);
+    const postDiag = getMongoRuntimeDiagnostics(config.mongoUrl, connected.connection);
+    console.log(
+      `MongoDB connection established [host=${postDiag.host}, configuredDb=${postDiag.configuredDatabaseName ?? "none"}, connectedDb=${postDiag.connectedDatabaseName ?? "unknown"}, ready=${postDiag.ready}, readyState=${postDiag.readyState}].`
+    );
 
     const HOST = "0.0.0.0";
     server = app.listen(config.port, HOST, () => {
