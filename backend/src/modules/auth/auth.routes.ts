@@ -38,6 +38,7 @@ export function createAuthRouter(
     validateRequest({ body: verifyOtpBodySchema }),
     authController.verifyOtp
   );
+  router.get("/csrf", authLifecycleRateLimiter, authController.getCsrfToken);
   router.post("/refresh", tokenRefreshRateLimiter, authController.refresh);
   router.post("/logout", authLifecycleRateLimiter, authController.logout);
 

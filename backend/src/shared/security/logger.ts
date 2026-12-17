@@ -27,6 +27,8 @@ const REDACTED_KEYS = new Set([
   "creditcard",
   "xsrf-token",
   "x-csrf-token",
+  "csrftoken",
+  "csrfsecret",
 ]);
 
 /**
@@ -42,7 +44,8 @@ export function sanitizeLogString(text: string): string {
     .replace(
       /((?:__Host-)?refresh_token|XSRF-TOKEN)=[^;\s]+/gi,
       "$1=[REDACTED]"
-    );
+    )
+    .replace(/"csrfToken"\s*:\s*"[^"]+"/gi, '"csrfToken":"[REDACTED]"');
 }
 
 /**

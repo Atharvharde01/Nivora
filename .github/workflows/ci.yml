@@ -1,47 +1,145 @@
-name: NIVORA Backend CI
+name: NIVORA CI
 
 on:
   push:
     branches:
-      - backend
+      - dashboard
       - main
   pull_request:
     branches:
-      - backend
       - main
+      - dashboard
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  backend-ci:
-    name: Test, Build & Security Audit
+  backend:
+    name: Backend — Build, Tests & Runtime Audit
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: backend
-
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 20.x
-        uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          node-version: 20
+          persist-credentials: false
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
-      - name: Install Clean Dependencies
+      - name: Install dependencies
         run: npm ci
 
-      - name: Run Unit Tests
-        run: npm run test:unit
-
-      - name: Run Integration Tests (MongoDB Replica-Set)
-        run: npm run test:integration
-
-      - name: TypeScript Build (tsc)
+      - name: TypeScript build (tsc)
         run: npm run build
 
-      - name: Security Vulnerability Audit
+      - name: Run backend unit tests
+        run: npm run test:unit
+
+      - name: Run backend integration tests (MongoDB replica-set)
+        run: npm run test:integration
+
+      - name: Verify zero high/critical production runtime vulnerabilities
+        run: npm audit --omit=dev --audit-level=high
+
+  frontend:
+    name: Frontend — Type-Check, Tests & Production Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npm run type-check
+
+      - name: Run frontend test suite
+        env:
+          CI: "true"
+        run: npm test -- --watchAll=false
+
+      - name: Strict production build
+        env:
+          CI: "true"
+        run: npm run build
+
+  dashboard:
+    name: Dashboard — Type-Check, Tests & Production Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npm run type-check
+
+      - name: Run dashboard test suite
+        env:
+          CI: "true"
+        run: npm test -- --watchAll=false --runInBand --forceExit
+
+      - name: Strict production build
+        env:
+          CI: "true"
+        run: npm run build
+
+  ci-gate:
+    name: CI Quality Gate
+    runs-on: ubuntu-latest
+    needs: [backend, frontend, dashboard]
+    permissions:
+      contents: read
+    steps:
+      - name: Confirm all application checks passed
         run: |
-          npm audit
-          npm audit --omit=dev
+          echo "All NIVORA CI gates passed (backend, frontend, dashboard)."

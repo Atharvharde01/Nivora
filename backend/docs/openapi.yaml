@@ -185,6 +185,9 @@ paths:
                   accessToken:
                     type: string
                     example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                  csrfToken:
+                    type: string
+                    description: Session-bound HMAC-signed CSRF token held strictly in client memory.
                   user:
                     $ref: '#/components/schemas/User'
                   session:
@@ -194,10 +197,42 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimitError'
 
+  /auth/csrf:
+    get:
+      summary: Bootstrap session-bound CSRF token
+      description: |
+        Read-only cross-origin CSRF bootstrap for separately hosted frontend/dashboard origins.
+        Requires an exact allowlisted Origin/Referer and an active HttpOnly refresh session cookie
+        (or valid Bearer access session). Returns the session-bound HMAC-signed CSRF token in a
+        non-cacheable JSON response without exposing refresh tokens or user PII.
+      tags:
+        - Authentication
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Session-bound CSRF token issued or returned
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  csrfToken:
+                    type: string
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '429':
+          $ref: '#/components/responses/RateLimitError'
+
   /auth/refresh:
     post:
       summary: Refresh access token
-      description: Rotates single-use refresh token cookie and returns fresh 15-minute JWT. Enforces reuse detection.
+      description: Rotates single-use refresh token cookie and returns fresh 15-minute JWT and rotated session-bound CSRF token. Enforces reuse detection.
       tags:
         - Authentication
       security:
@@ -217,6 +252,8 @@ paths:
                   accessToken:
                     type: string
                     example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                  csrfToken:
+                    type: string
         '401':
           $ref: '#/components/responses/UnauthorizedError'
         '403':

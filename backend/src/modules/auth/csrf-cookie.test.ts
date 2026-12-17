@@ -144,6 +144,29 @@ describe("Task 24 — CSRF & Secure Cookie Helpers (Unit)", () => {
         }
       );
     });
+
+    it("rejects unsigned dotless CSRF token when session-bound verification is enforced", () => {
+      const unsignedToken = generateCsrfToken(); // 64-hex without signature
+      const req = {
+        cookies: { [CSRF_COOKIE_NAME]: unsignedToken },
+        headers: { [CSRF_HEADER_NAME]: unsignedToken },
+      } as unknown as Request;
+
+      assert.throws(
+        () =>
+          validateCsrfProtection(
+            req,
+            "session_alice",
+            "secret_key_minimum_32_characters"
+          ),
+        (err: unknown) => {
+          assert.ok(err instanceof AuthError);
+          assert.equal(err.code, "CSRF_TOKEN_MISMATCH");
+          assert.equal(err.statusCode, 403);
+          return true;
+        }
+      );
+    });
   });
 
   describe("B. Request Origin Enforcement", () => {
@@ -185,6 +208,25 @@ describe("Task 24 — CSRF & Secure Cookie Helpers (Unit)", () => {
       } as unknown as Request;
 
       validateRequestOrigin(req, allowed);
+    });
+
+    it("rejects missing Origin and Referer when requireOriginOrReferer is enabled", () => {
+      const req = {
+        headers: {},
+      } as unknown as Request;
+
+      assert.throws(
+        () =>
+          validateRequestOrigin(req, allowed, {
+            requireOriginOrReferer: true,
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof AuthError);
+          assert.equal(err.code, "FORBIDDEN");
+          assert.equal(err.statusCode, 403);
+          return true;
+        }
+      );
     });
   });
 
@@ -244,7 +286,34 @@ describe("Task 24 — CSRF & Secure Cookie Helpers (Unit)", () => {
       );
       assert.ok(refreshCookie);
       assert.equal(refreshCookie.options.secure, true);
+      assert.equal(refreshCookie.options.httpOnly, true);
+      assert.equal(refreshCookie.options.sameSite, "lax");
+      assert.equal(refreshCookie.options.path, "/");
       assert.equal(refreshCookie.options.domain, undefined);
+
+      const csrfCookie = setCookies.find((c) => c.name === CSRF_COOKIE_NAME);
+      assert.ok(csrfCookie);
+      assert.equal(csrfCookie.options.secure, true);
+      assert.equal(csrfCookie.options.httpOnly, true);
+      assert.equal(csrfCookie.options.sameSite, "lax");
+      assert.equal(csrfCookie.options.path, "/");
+      assert.equal(csrfCookie.options.domain, undefined);
+    });
+
+    it("rejects SameSite=none without Secure=true", () => {
+      const res = {
+        cookie: () => {},
+      } as unknown as Response;
+
+      assert.throws(
+        () =>
+          setAuthCookies(res, "mock-refresh-token", "mock-csrf-token", {
+            isProduction: false,
+            sameSite: "none",
+            secure: false,
+          }),
+        /SameSite=none requires Secure=true/i
+      );
     });
 
     it("clears cookies with matching path and attributes", () => {

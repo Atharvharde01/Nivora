@@ -121,14 +121,15 @@ export const TradeQuoteSnapshotSchema = new Schema<ITradeQuoteSnapshot>(
         },
         {
           validator: function (
-            this: ITradeQuoteSnapshot,
+            this: unknown,
             value: unknown
           ): boolean {
+            const doc = this as Partial<ITradeQuoteSnapshot>;
             if (!isPositiveSafeInteger(value)) {
               return false;
             }
-            if (isPositiveSafeInteger(this.askPricePaise)) {
-              return value <= this.askPricePaise;
+            if (isPositiveSafeInteger(doc.askPricePaise)) {
+              return value <= doc.askPricePaise;
             }
             return true;
           },
@@ -150,14 +151,15 @@ export const TradeQuoteSnapshotSchema = new Schema<ITradeQuoteSnapshot>(
         },
         {
           validator: function (
-            this: ITradeQuoteSnapshot,
+            this: unknown,
             value: unknown
           ): boolean {
+            const doc = this as Partial<ITradeQuoteSnapshot>;
             if (!isPositiveSafeInteger(value)) {
               return false;
             }
-            if (isPositiveSafeInteger(this.bidPricePaise)) {
-              return this.bidPricePaise <= value;
+            if (isPositiveSafeInteger(doc.bidPricePaise)) {
+              return doc.bidPricePaise <= value;
             }
             return true;
           },
@@ -289,36 +291,38 @@ export const TradeSchema = new Schema<ITrade>(
             "executionPricePaise must be a positive safe integer in paise.",
         },
         {
-          validator: function (this: ITrade, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<ITrade>;
             if (
               !isPositiveSafeInteger(value) ||
-              !isPositiveSafeInteger(this.quantity)
+              !isPositiveSafeInteger(doc.quantity)
             ) {
               return true;
             }
             return (
-              this.quantity <= Math.floor(Number.MAX_SAFE_INTEGER / value)
+              doc.quantity <= Math.floor(Number.MAX_SAFE_INTEGER / value)
             );
           },
           message:
             "quantity * executionPricePaise exceeds Number.MAX_SAFE_INTEGER.",
         },
         {
-          validator: function (this: ITrade, value: unknown): boolean {
-            if (!isPositiveSafeInteger(value) || !this.quoteSnapshot) {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<ITrade>;
+            if (!isPositiveSafeInteger(value) || !doc.quoteSnapshot) {
               return true;
             }
             if (
-              this.side === "BUY" &&
-              isPositiveSafeInteger(this.quoteSnapshot.askPricePaise)
+              doc.side === "BUY" &&
+              isPositiveSafeInteger(doc.quoteSnapshot.askPricePaise)
             ) {
-              return value === this.quoteSnapshot.askPricePaise;
+              return value === doc.quoteSnapshot.askPricePaise;
             }
             if (
-              this.side === "SELL" &&
-              isPositiveSafeInteger(this.quoteSnapshot.bidPricePaise)
+              doc.side === "SELL" &&
+              isPositiveSafeInteger(doc.quoteSnapshot.bidPricePaise)
             ) {
-              return value === this.quoteSnapshot.bidPricePaise;
+              return value === doc.quoteSnapshot.bidPricePaise;
             }
             return true;
           },
@@ -338,17 +342,18 @@ export const TradeSchema = new Schema<ITrade>(
           message: "totalValuePaise must be a positive safe integer in paise.",
         },
         {
-          validator: function (this: ITrade, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<ITrade>;
             if (
               !isPositiveSafeInteger(value) ||
-              !isPositiveSafeInteger(this.quantity) ||
-              !isPositiveSafeInteger(this.executionPricePaise)
+              !isPositiveSafeInteger(doc.quantity) ||
+              !isPositiveSafeInteger(doc.executionPricePaise)
             ) {
               return true;
             }
             return isSafeTradeMultiplication(
-              this.quantity,
-              this.executionPricePaise,
+              doc.quantity,
+              doc.executionPricePaise,
               value
             );
           },
@@ -369,14 +374,15 @@ export const TradeSchema = new Schema<ITrade>(
             "costBasisSoldPaise must be a non-negative safe integer in paise.",
         },
         {
-          validator: function (this: ITrade, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<ITrade>;
             if (!isNonNegativeSafeInteger(value)) {
               return false;
             }
-            if (this.side === "BUY") {
+            if (doc.side === "BUY") {
               return value === 0;
             }
-            if (this.side === "SELL") {
+            if (doc.side === "SELL") {
               return isPositiveSafeInteger(value);
             }
             return true;
@@ -396,22 +402,23 @@ export const TradeSchema = new Schema<ITrade>(
           message: "realizedPnlPaise must be a safe integer in paise.",
         },
         {
-          validator: function (this: ITrade, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<ITrade>;
             if (!isSignedSafeInteger(value)) {
               return false;
             }
-            if (this.side === "BUY") {
+            if (doc.side === "BUY") {
               return value === 0;
             }
-            if (this.side === "SELL") {
+            if (doc.side === "SELL") {
               if (
-                !isPositiveSafeInteger(this.totalValuePaise) ||
-                !isPositiveSafeInteger(this.costBasisSoldPaise)
+                !isPositiveSafeInteger(doc.totalValuePaise) ||
+                !isPositiveSafeInteger(doc.costBasisSoldPaise)
               ) {
                 return true;
               }
               const expectedPnl =
-                this.totalValuePaise - this.costBasisSoldPaise;
+                doc.totalValuePaise - doc.costBasisSoldPaise;
               return Number.isSafeInteger(expectedPnl) && value === expectedPnl;
             }
             return true;

@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { FilterQuery, Types } from "mongoose";
+import { QueryFilter, Types } from "mongoose";
 import { parsePaginationParams } from "../../shared/validation/validation.middleware";
 import { OrderModel } from "./order.model";
 import { OrderExecutionService } from "./order-execution.service";
@@ -240,7 +240,7 @@ export class OrderController {
         limit: rawLimit,
       } = req.query;
 
-      const filter: FilterQuery<IOrder> = { userId };
+      const filter: QueryFilter<IOrder> = { userId };
 
       if (practiceAccountId && typeof practiceAccountId === "string") {
         if (!Types.ObjectId.isValid(practiceAccountId)) {

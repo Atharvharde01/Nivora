@@ -12,6 +12,7 @@ import {
 } from "../utils/requestControl";
 import {
   ApiResponse,
+  AuthCsrfResponse,
   AuthLogoutResponse,
   AuthMeResponse,
   AuthRefreshResponse,
@@ -45,46 +46,40 @@ export const DEFAULT_API_URL = "http://localhost:5000";
 export const DEFAULT_FRONTEND_URL = "http://localhost:3000";
 export const API_TIMEOUT_MS = 10000;
 export const CSRF_COOKIE_NAME = "XSRF-TOKEN";
+export const CSRF_HEADER_NAME = "X-CSRF-Token";
 
-export const baseURL =
-  process.env.REACT_APP_API_URL && process.env.REACT_APP_API_URL.trim().length > 0
-    ? process.env.REACT_APP_API_URL.trim().replace(/\/+$/, "")
-    : DEFAULT_API_URL;
+export const baseURL = process.env.REACT_APP_API_URL
+  ? process.env.REACT_APP_API_URL.trim().replace(/\/+$/, "")
+  : DEFAULT_API_URL;
 
-export const frontendURL =
-  process.env.REACT_APP_FRONTEND_URL &&
-  process.env.REACT_APP_FRONTEND_URL.trim().length > 0
-    ? process.env.REACT_APP_FRONTEND_URL.trim().replace(/\/+$/, "")
-    : DEFAULT_FRONTEND_URL;
+export const frontendURL = process.env.REACT_APP_FRONTEND_URL
+  ? process.env.REACT_APP_FRONTEND_URL.trim().replace(/\/+$/, "")
+  : DEFAULT_FRONTEND_URL;
 
 export function getFrontendSignupUrl(): string {
   return `${frontendURL}/signup`;
 }
 
 /**
- * Reads the readable CSRF double-submit cookie (XSRF-TOKEN) set by the backend.
- * Refresh tokens are HttpOnly and are never accessible to JavaScript.
+ * Pure in-memory CSRF token store.
+ * Never reads API-host cookies via `document.cookie` (which fails across separate origins
+ * such as `app.<domain>` -> `api.<domain>`) and never persists to localStorage/sessionStorage.
  */
-export function getCsrfTokenFromCookie(): string | null {
-  if (typeof document === "undefined" || !document.cookie) {
-    return null;
-  }
-  const pairs = document.cookie.split(";");
-  for (const rawPair of pairs) {
-    const trimmed = rawPair.trim();
-    if (trimmed.startsWith(`${CSRF_COOKIE_NAME}=`)) {
-      const value = trimmed.slice(CSRF_COOKIE_NAME.length + 1).trim();
-      if (!value) {
-        return null;
-      }
-      try {
-        return decodeURIComponent(value);
-      } catch {
-        return value;
-      }
-    }
-  }
-  return null;
+let inMemoryCsrfToken: string | null = null;
+let inflightCsrfBootstrapPromise: Promise<string> | null = null;
+
+export function getInMemoryCsrfToken(): string | null {
+  return inMemoryCsrfToken;
+}
+
+export function setInMemoryCsrfToken(token: string | null): void {
+  const sanitized =
+    typeof token === "string" && token.trim().length > 0 ? token.trim() : null;
+  inMemoryCsrfToken = sanitized;
+}
+
+export function clearInMemoryCsrfToken(): void {
+  inMemoryCsrfToken = null;
 }
 
 export const apiClient: AxiosInstance = axios.create({
@@ -152,6 +147,7 @@ apiClient.interceptors.response.use(
       const config = error.config as RetryableRequestConfig | undefined;
       const requestUrl = config?.url || "";
       const isAuthLifecycleEndpoint =
+        requestUrl.includes("/auth/csrf") ||
         requestUrl.includes("/auth/refresh") ||
         requestUrl.includes("/auth/logout");
 
@@ -200,10 +196,12 @@ apiClient.interceptors.response.use(
 let inflightRefreshPromise: Promise<AuthRefreshResponse> | null = null;
 
 /**
- * Resets module-level refresh and GET deduplication state (used in isolated unit tests).
+ * Resets module-level refresh, CSRF bootstrap, and GET deduplication state (used in isolated unit tests).
  */
 export function resetRefreshDeduplicationForTesting(): void {
   inflightRefreshPromise = null;
+  inflightCsrfBootstrapPromise = null;
+  inMemoryCsrfToken = null;
   resetInFlightGetCacheForTesting();
 }
 
@@ -213,28 +211,98 @@ function getCurrentTokenScope(): string | null {
   return tokenGetter ? tokenGetter() : null;
 }
 
+function isCsrfMismatchError(err: unknown): boolean {
+  if (!axios.isAxiosError(err)) {
+    return false;
+  }
+  const status = err.response?.status;
+  const code = (err.response?.data as { error?: { code?: string } } | undefined)
+    ?.error?.code;
+  return status === 403 && code === "CSRF_TOKEN_MISMATCH";
+}
+
 export const AuthApi = {
   /**
+   * GET /auth/csrf
+   * Bootstraps a session-bound HMAC-signed CSRF token from the backend using the
+   * browser-attached HttpOnly refresh cookie, storing the token strictly in memory.
+   */
+  async bootstrapCsrf(): Promise<string> {
+    try {
+      const res = await apiClient.get<AuthCsrfResponse>("/auth/csrf");
+      const csrfToken = res.data?.csrfToken?.trim();
+      if (!res.data?.success || !csrfToken) {
+        clearInMemoryCsrfToken();
+        throw new Error("Unable to bootstrap session CSRF token.");
+      }
+      setInMemoryCsrfToken(csrfToken);
+      return csrfToken;
+    } catch (err) {
+      clearInMemoryCsrfToken();
+      throw err;
+    }
+  },
+
+  /**
+   * Single-flight deduplicated CSRF bootstrap wrapper.
+   * Prevents StrictMode double-mounts or concurrent startup calls from hitting /auth/csrf twice.
+   */
+  bootstrapCsrfDeduplicated(): Promise<string> {
+    if (!inflightCsrfBootstrapPromise) {
+      inflightCsrfBootstrapPromise = AuthApi.bootstrapCsrf().finally(() => {
+        inflightCsrfBootstrapPromise = null;
+      });
+    }
+    return inflightCsrfBootstrapPromise;
+  },
+
+  /**
    * POST /auth/refresh
-   * Exchanges the HttpOnly refresh_token cookie (+ X-CSRF-Token header) for a fresh
-   * 15-minute access JWT and rotated refresh cookie.
+   * Bootstraps an in-memory session-bound CSRF token when needed, then exchanges the
+   * browser-attached HttpOnly refresh cookie (+ X-CSRF-Token header) for a fresh
+   * 15-minute access JWT, rotated refresh cookie, and rotated CSRF token.
    */
   async refresh(): Promise<AuthRefreshResponse> {
-    const csrfToken = getCsrfTokenFromCookie();
-    if (!csrfToken) {
-      throw new Error("No active session cookie.");
-    }
-
-    const res = await apiClient.post<AuthRefreshResponse>(
-      "/auth/refresh",
-      {},
-      {
-        headers: {
-          "X-CSRF-Token": csrfToken,
-        },
+    const executeRefresh = async (
+      csrfToken: string
+    ): Promise<AuthRefreshResponse> => {
+      const res = await apiClient.post<AuthRefreshResponse>(
+        "/auth/refresh",
+        {},
+        {
+          headers: {
+            [CSRF_HEADER_NAME]: csrfToken,
+          },
+        }
+      );
+      if (res.data?.csrfToken && res.data.csrfToken.trim().length > 0) {
+        setInMemoryCsrfToken(res.data.csrfToken);
       }
-    );
-    return res.data;
+      return res.data;
+    };
+
+    const hadCachedCsrf = Boolean(inMemoryCsrfToken);
+    const csrfToken =
+      inMemoryCsrfToken ?? (await AuthApi.bootstrapCsrfDeduplicated());
+
+    try {
+      return await executeRefresh(csrfToken);
+    } catch (err: unknown) {
+      // If a stale in-memory CSRF token triggered 403 CSRF_TOKEN_MISMATCH (e.g., another tab rotated),
+      // bootstrap a fresh session-bound token once and retry refresh once.
+      if (hadCachedCsrf && isCsrfMismatchError(err)) {
+        clearInMemoryCsrfToken();
+        const refreshedCsrfToken = await AuthApi.bootstrapCsrfDeduplicated();
+        try {
+          return await executeRefresh(refreshedCsrfToken);
+        } catch (retryErr: unknown) {
+          clearInMemoryCsrfToken();
+          throw retryErr;
+        }
+      }
+      clearInMemoryCsrfToken();
+      throw err;
+    }
   },
 
   /**
@@ -262,18 +330,30 @@ export const AuthApi = {
 
   /**
    * POST /auth/logout
-   * Revokes the current server session & refresh token family and clears cookies.
+   * Revokes the current server session & refresh token family and clears cookies + in-memory CSRF token.
    */
   async logout(): Promise<AuthLogoutResponse> {
-    const csrfToken = getCsrfTokenFromCookie();
-    const res = await apiClient.post<AuthLogoutResponse>(
-      "/auth/logout",
-      {},
-      {
-        headers: csrfToken ? { "X-CSRF-Token": csrfToken } : {},
+    let csrfToken = inMemoryCsrfToken;
+    if (!csrfToken) {
+      try {
+        csrfToken = await AuthApi.bootstrapCsrfDeduplicated();
+      } catch {
+        csrfToken = null;
       }
-    );
-    return res.data;
+    }
+
+    try {
+      const res = await apiClient.post<AuthLogoutResponse>(
+        "/auth/logout",
+        {},
+        {
+          headers: csrfToken ? { [CSRF_HEADER_NAME]: csrfToken } : {},
+        }
+      );
+      return res.data;
+    } finally {
+      clearInMemoryCsrfToken();
+    }
   },
 };
 

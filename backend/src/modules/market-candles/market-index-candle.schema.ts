@@ -72,13 +72,14 @@ export const MarketIndexCandleSchema = new Schema<IMarketIndexCandle>(
         },
         {
           validator: function (
-            this: IMarketIndexCandle,
+            this: unknown,
             value: unknown
           ): boolean {
-            if (!isValidDateInstance(value) || !isValidDateInstance(this.openTime)) {
+            const doc = this as Partial<IMarketIndexCandle>;
+            if (!isValidDateInstance(value) || !isValidDateInstance(doc.openTime)) {
               return false;
             }
-            return value.getTime() > this.openTime.getTime();
+            return value.getTime() > doc.openTime.getTime();
           },
           message: "closeTime must be strictly greater than openTime.",
         },
@@ -106,28 +107,29 @@ export const MarketIndexCandleSchema = new Schema<IMarketIndexCandle>(
         },
         {
           validator: function (
-            this: IMarketIndexCandle,
+            this: unknown,
             value: unknown
           ): boolean {
+            const doc = this as Partial<IMarketIndexCandle>;
             if (!isPositiveSafeFixedPointIndexValue(value)) {
               return false;
             }
             const high = value as number;
             if (
-              isPositiveSafeFixedPointIndexValue(this.openValue) &&
-              high < this.openValue
+              isPositiveSafeFixedPointIndexValue(doc.openValue) &&
+              high < doc.openValue
             ) {
               return false;
             }
             if (
-              isPositiveSafeFixedPointIndexValue(this.closeValue) &&
-              high < this.closeValue
+              isPositiveSafeFixedPointIndexValue(doc.closeValue) &&
+              high < doc.closeValue
             ) {
               return false;
             }
             if (
-              isPositiveSafeFixedPointIndexValue(this.lowValue) &&
-              high < this.lowValue
+              isPositiveSafeFixedPointIndexValue(doc.lowValue) &&
+              high < doc.lowValue
             ) {
               return false;
             }
@@ -150,28 +152,29 @@ export const MarketIndexCandleSchema = new Schema<IMarketIndexCandle>(
         },
         {
           validator: function (
-            this: IMarketIndexCandle,
+            this: unknown,
             value: unknown
           ): boolean {
+            const doc = this as Partial<IMarketIndexCandle>;
             if (!isPositiveSafeFixedPointIndexValue(value)) {
               return false;
             }
             const low = value as number;
             if (
-              isPositiveSafeFixedPointIndexValue(this.openValue) &&
-              low > this.openValue
+              isPositiveSafeFixedPointIndexValue(doc.openValue) &&
+              low > doc.openValue
             ) {
               return false;
             }
             if (
-              isPositiveSafeFixedPointIndexValue(this.closeValue) &&
-              low > this.closeValue
+              isPositiveSafeFixedPointIndexValue(doc.closeValue) &&
+              low > doc.closeValue
             ) {
               return false;
             }
             if (
-              isPositiveSafeFixedPointIndexValue(this.highValue) &&
-              low > this.highValue
+              isPositiveSafeFixedPointIndexValue(doc.highValue) &&
+              low > doc.highValue
             ) {
               return false;
             }

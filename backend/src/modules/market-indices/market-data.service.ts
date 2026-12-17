@@ -1,4 +1,4 @@
-import { FilterQuery, Types } from "mongoose";
+import { QueryFilter, Types } from "mongoose";
 import { InstrumentModel } from "../instruments/instrument.model";
 import { MarketCandleModel } from "../market-candles/market-candle.model";
 import { MarketIndexCandleModel } from "../market-candles/market-index-candle.model";
@@ -287,7 +287,7 @@ export class MarketDataService {
       normalizeCandleQueryOptions(queryOptions);
 
     if (interval === "1m" || interval === "1d") {
-      const filter: FilterQuery<IMarketIndexCandle> = {
+      const filter: QueryFilter<IMarketIndexCandle> = {
         indexId: indexDetail._id,
         interval,
       };
@@ -334,7 +334,7 @@ export class MarketDataService {
 
     // Derived intraday interval ("5m", "15m", "1h"): aggregate from "1m" candles
     const multiplier = ROLLUP_SOURCE_MULTIPLIER[interval];
-    const sourceFilter: FilterQuery<IMarketIndexCandle> = {
+    const sourceFilter: QueryFilter<IMarketIndexCandle> = {
       indexId: indexDetail._id,
       interval: "1m",
     };
@@ -441,7 +441,7 @@ export class MarketDataService {
     }
 
     if (interval === "1m" || interval === "1d") {
-      const filter: FilterQuery<IMarketCandle> = {
+      const filter: QueryFilter<IMarketCandle> = {
         instrumentId: instrumentObjectId,
         interval,
       };
@@ -487,7 +487,7 @@ export class MarketDataService {
 
     // Derived intraday interval ("5m", "15m", "1h"): aggregate from "1m" candles
     const multiplier = ROLLUP_SOURCE_MULTIPLIER[interval];
-    const sourceFilter: FilterQuery<IMarketCandle> = {
+    const sourceFilter: QueryFilter<IMarketCandle> = {
       instrumentId: instrumentObjectId,
       interval: "1m",
     };

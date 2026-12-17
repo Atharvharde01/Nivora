@@ -158,7 +158,8 @@ export const LedgerEntrySchema = new Schema<ILedgerEntry>(
         message: "Ledger direction must be either 'CREDIT' or 'DEBIT'.",
       },
       validate: {
-        validator: function (this: ILedgerEntry, value: unknown): boolean {
+        validator: function (this: unknown, value: unknown): boolean {
+          const doc = this as Partial<ILedgerEntry>;
           if (
             typeof value !== "string" ||
             !(LEDGER_DIRECTIONS as readonly string[]).includes(value)
@@ -166,11 +167,11 @@ export const LedgerEntrySchema = new Schema<ILedgerEntry>(
             return false;
           }
           if (
-            typeof this.entryType === "string" &&
-            (LEDGER_ENTRY_TYPES as readonly string[]).includes(this.entryType)
+            typeof doc.entryType === "string" &&
+            (LEDGER_ENTRY_TYPES as readonly string[]).includes(doc.entryType)
           ) {
             return isValidLedgerEntryDirectionPair(
-              this.entryType,
+              doc.entryType,
               value as LedgerDirection
             );
           }
@@ -191,19 +192,21 @@ export const LedgerEntrySchema = new Schema<ILedgerEntry>(
           message: "amountPaise must be a positive safe integer in paise.",
         },
         {
-          validator: function (this: ILedgerEntry, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<ILedgerEntry>;
             if (
               !isPositiveSafeIntegerPaise(value) ||
-              !isNonNegativeSafeIntegerPaise(this.balanceBeforePaise)
+              typeof doc.balanceBeforePaise !== "number" ||
+              !isNonNegativeSafeIntegerPaise(doc.balanceBeforePaise)
             ) {
               return true;
             }
-            if (this.direction === "DEBIT") {
-              return this.balanceBeforePaise >= (value as number);
+            if (doc.direction === "DEBIT") {
+              return doc.balanceBeforePaise >= (value as number);
             }
-            if (this.direction === "CREDIT") {
+            if (doc.direction === "CREDIT") {
               return (
-                this.balanceBeforePaise <=
+                doc.balanceBeforePaise <=
                 Number.MAX_SAFE_INTEGER - (value as number)
               );
             }
@@ -237,19 +240,22 @@ export const LedgerEntrySchema = new Schema<ILedgerEntry>(
             "balanceAfterPaise must be a non-negative safe integer in paise.",
         },
         {
-          validator: function (this: ILedgerEntry, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<ILedgerEntry>;
             if (
               !isNonNegativeSafeIntegerPaise(value) ||
-              !isPositiveSafeIntegerPaise(this.amountPaise) ||
-              !isNonNegativeSafeIntegerPaise(this.balanceBeforePaise) ||
-              (this.direction !== "CREDIT" && this.direction !== "DEBIT")
+              typeof doc.amountPaise !== "number" ||
+              !isPositiveSafeIntegerPaise(doc.amountPaise) ||
+              typeof doc.balanceBeforePaise !== "number" ||
+              !isNonNegativeSafeIntegerPaise(doc.balanceBeforePaise) ||
+              (doc.direction !== "CREDIT" && doc.direction !== "DEBIT")
             ) {
               return true;
             }
             return isReconciledLedgerBalance(
-              this.direction,
-              this.amountPaise,
-              this.balanceBeforePaise,
+              doc.direction,
+              doc.amountPaise,
+              doc.balanceBeforePaise,
               value as number
             );
           },

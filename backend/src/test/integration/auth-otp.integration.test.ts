@@ -65,8 +65,8 @@ describe("Task 22 — Email OTP Authentication (Real Replica-Set Integration)", 
       assert.equal(doc.attempts, 0);
       assert.equal(doc.maxAttempts, 5);
       // Ensure select: false fields are excluded in standard query
-      assert.equal((doc as Record<string, unknown>).otpHash, undefined);
-      assert.equal((doc as Record<string, unknown>).requestIp, undefined);
+      assert.equal((doc as unknown as Record<string, unknown>).otpHash, undefined);
+      assert.equal((doc as unknown as Record<string, unknown>).requestIp, undefined);
     });
 
     it("enforces resend cooldown on active challenge and rejects premature resend", async () => {

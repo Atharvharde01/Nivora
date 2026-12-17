@@ -16,6 +16,7 @@ import React, {
 } from "react";
 import {
   AuthApi,
+  clearInMemoryCsrfToken,
   getFrontendSignupUrl,
   setOnUnauthorized,
   setTokenGetter,
@@ -96,6 +97,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
     tokenRef.current = sanitized;
     setTokenState(sanitized);
     if (!sanitized) {
+      clearInMemoryCsrfToken();
       setUser(null);
       setAuthStatus("unauthenticated");
     } else {
@@ -106,6 +108,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
   const clearToken = useCallback(() => {
     sessionVersionRef.current += 1;
     tokenRef.current = null;
+    clearInMemoryCsrfToken();
     setTokenState(null);
     setUser(null);
     setAuthStatus("unauthenticated");
@@ -143,6 +146,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
       }
 
       tokenRef.current = null;
+      clearInMemoryCsrfToken();
       setTokenState(null);
       setUser(null);
       setAuthStatus("unauthenticated");
@@ -156,6 +160,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
       }
 
       tokenRef.current = null;
+      clearInMemoryCsrfToken();
       setTokenState(null);
       setUser(null);
       setAuthStatus("unauthenticated");
@@ -207,6 +212,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
       // Even if server session was already revoked or expired, proceed with full local cleanup
     } finally {
       tokenRef.current = null;
+      clearInMemoryCsrfToken();
       if (isMountedRef.current) {
         setTokenState(null);
         setUser(null);

@@ -101,11 +101,12 @@ export const SessionSchema = new Schema<ISession>(
             "previousRefreshTokenHash must be an exact 64-character lowercase hexadecimal SHA-256 digest when provided.",
         },
         {
-          validator: function (this: ISession, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<ISession>;
             if (typeof value !== "string") {
               return false;
             }
-            return value !== this.currentRefreshTokenHash;
+            return value !== doc.currentRefreshTokenHash;
           },
           message:
             "previousRefreshTokenHash must not equal currentRefreshTokenHash.",
@@ -195,15 +196,16 @@ export const SessionSchema = new Schema<ISession>(
       type: Date,
       required: [true, "lastActiveAt is required."],
       validate: {
-        validator: function (this: ISession, value: unknown): boolean {
+        validator: function (this: unknown, value: unknown): boolean {
+          const doc = this as Partial<ISession>;
           if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
             return false;
           }
           if (
-            this.idleExpiresAt instanceof Date &&
-            !Number.isNaN(this.idleExpiresAt.getTime())
+            doc.idleExpiresAt instanceof Date &&
+            !Number.isNaN(doc.idleExpiresAt.getTime())
           ) {
-            return value.getTime() <= this.idleExpiresAt.getTime();
+            return value.getTime() <= doc.idleExpiresAt.getTime();
           }
           return true;
         },
@@ -214,15 +216,16 @@ export const SessionSchema = new Schema<ISession>(
       type: Date,
       required: [true, "idleExpiresAt is required."],
       validate: {
-        validator: function (this: ISession, value: unknown): boolean {
+        validator: function (this: unknown, value: unknown): boolean {
+          const doc = this as Partial<ISession>;
           if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
             return false;
           }
           if (
-            this.absoluteExpiresAt instanceof Date &&
-            !Number.isNaN(this.absoluteExpiresAt.getTime())
+            doc.absoluteExpiresAt instanceof Date &&
+            !Number.isNaN(doc.absoluteExpiresAt.getTime())
           ) {
-            return value.getTime() <= this.absoluteExpiresAt.getTime();
+            return value.getTime() <= doc.absoluteExpiresAt.getTime();
           }
           return true;
         },

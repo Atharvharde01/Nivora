@@ -121,12 +121,16 @@ export const InstrumentSchema = new Schema<IInstrument>(
           message: "bidPricePaise must be a positive safe integer in paise.",
         },
         {
-          validator: function (this: IInstrument, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<IInstrument>;
             if (!isPositiveSafeIntegerPaise(value)) {
               return false;
             }
-            if (isPositiveSafeIntegerPaise(this.askPricePaise)) {
-              return (value as number) <= this.askPricePaise;
+            if (
+              typeof doc.askPricePaise === "number" &&
+              isPositiveSafeIntegerPaise(doc.askPricePaise)
+            ) {
+              return (value as number) <= doc.askPricePaise;
             }
             return true;
           },
@@ -144,12 +148,16 @@ export const InstrumentSchema = new Schema<IInstrument>(
           message: "askPricePaise must be a positive safe integer in paise.",
         },
         {
-          validator: function (this: IInstrument, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<IInstrument>;
             if (!isPositiveSafeIntegerPaise(value)) {
               return false;
             }
-            if (isPositiveSafeIntegerPaise(this.bidPricePaise)) {
-              return this.bidPricePaise <= (value as number);
+            if (
+              typeof doc.bidPricePaise === "number" &&
+              isPositiveSafeIntegerPaise(doc.bidPricePaise)
+            ) {
+              return doc.bidPricePaise <= (value as number);
             }
             return true;
           },

@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { FilterQuery, Types } from "mongoose";
+import { QueryFilter, Types } from "mongoose";
 import { parsePaginationParams } from "../../shared/validation/validation.middleware";
 import { InstrumentModel } from "./instrument.model";
 import { InstrumentQuoteService } from "./instrument-quote.service";
@@ -81,7 +81,7 @@ export class InstrumentController {
         req.query.limit
       );
 
-      const filter: FilterQuery<IInstrument> = {};
+      const filter: QueryFilter<IInstrument> = {};
 
       if (search && search.length > 0) {
         const escaped = escapeRegex(search);

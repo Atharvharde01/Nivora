@@ -111,6 +111,7 @@ describe("Phase 6.3 — Security, Authorization, Validation & Financial Integrit
     const authController = new AuthController({
       otpService,
       authService,
+      jwtService,
       cookieConfig: { isProduction: false },
       allowedOrigins: [ALLOWED_ORIGIN],
     });
@@ -456,7 +457,7 @@ describe("Phase 6.3 — Security, Authorization, Validation & Financial Integrit
       });
       assert.equal(mismatchRes.status, 401);
 
-      // 9. Logout-all enforces Origin + CSRF and revokes all user sessions
+      // 9. Logout-all enforces Origin + session-bound CSRF and revokes all user sessions
       const validJwtX = jwtService.generateAccessToken({
         userId: userX._id.toString(),
         sessionId: sessionX._id.toString(),
@@ -472,13 +473,39 @@ describe("Phase 6.3 — Security, Authorization, Validation & Financial Integrit
       });
       assert.equal(badOriginLogoutAll.status, 403);
 
-      const goodLogoutAll = await fetch(`${baseUrl}/auth/logout-all`, {
+      // Cross-session CSRF token (from User A's session) must be rejected for User X's session
+      const crossSessionCsrfLogoutAll = await fetch(`${baseUrl}/auth/logout-all`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${validJwtX}`,
           Origin: ALLOWED_ORIGIN,
           Cookie: `XSRF-TOKEN=${csrf2}`,
           "X-CSRF-Token": csrf2,
+        },
+      });
+      assert.equal(crossSessionCsrfLogoutAll.status, 403);
+
+      // Bootstrap User X's own session-bound CSRF token via GET /auth/csrf
+      const csrfBootXRes = await fetch(`${baseUrl}/auth/csrf`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${validJwtX}`,
+          Origin: ALLOWED_ORIGIN,
+        },
+      });
+      assert.equal(csrfBootXRes.status, 200);
+      const csrfBootXBody = await csrfBootXRes.json();
+      const csrfBootXCookies = parseSetCookies(csrfBootXRes);
+      const csrfX = csrfBootXBody.csrfToken;
+      assert.ok(csrfX && csrfX === csrfBootXCookies["XSRF-TOKEN"]);
+
+      const goodLogoutAll = await fetch(`${baseUrl}/auth/logout-all`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${validJwtX}`,
+          Origin: ALLOWED_ORIGIN,
+          Cookie: `XSRF-TOKEN=${csrfX}`,
+          "X-CSRF-Token": csrfX,
         },
       });
       assert.equal(goodLogoutAll.status, 200);

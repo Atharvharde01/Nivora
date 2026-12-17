@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { FilterQuery, Types } from "mongoose";
+import { QueryFilter, Types } from "mongoose";
 import { parsePaginationParams } from "../../shared/validation/validation.middleware";
 import { PracticeAccountModel } from "./account.model";
 import { PracticeAccountService } from "./account.service";
@@ -87,7 +87,7 @@ export class AccountController {
 
       const { page: rawPage, limit: rawLimit } = req.query;
       const { page, limit, skip } = parsePaginationParams(rawPage, rawLimit);
-      const filter: FilterQuery<IPracticeAccount> = { userId };
+      const filter: QueryFilter<IPracticeAccount> = { userId };
 
       const [items, total] = await Promise.all([
         PracticeAccountModel.find(filter)
@@ -276,7 +276,7 @@ export class AccountController {
         limit: rawLimit,
       } = req.query;
 
-      const filter: FilterQuery<ILedgerEntry> = {
+      const filter: QueryFilter<ILedgerEntry> = {
         userId,
         practiceAccountId: new Types.ObjectId(accountId.trim()),
       };

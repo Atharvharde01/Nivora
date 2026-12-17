@@ -15,16 +15,13 @@ export const DEFAULT_RESEND_COOLDOWN_SECONDS = 60;
 export const TERMS_VERSION = "1.0";
 export const PRIVACY_VERSION = "1.0";
 
-export const apiBaseURL =
-  process.env.REACT_APP_API_URL && process.env.REACT_APP_API_URL.trim().length > 0
-    ? process.env.REACT_APP_API_URL.trim().replace(/\/+$/, "")
-    : DEFAULT_API_URL;
+export const apiBaseURL = process.env.REACT_APP_API_URL
+  ? process.env.REACT_APP_API_URL.trim().replace(/\/+$/, "")
+  : DEFAULT_API_URL;
 
-export const dashboardURL =
-  process.env.REACT_APP_DASHBOARD_URL &&
-  process.env.REACT_APP_DASHBOARD_URL.trim().length > 0
-    ? process.env.REACT_APP_DASHBOARD_URL.trim().replace(/\/+$/, "")
-    : DEFAULT_DASHBOARD_URL;
+export const dashboardURL = process.env.REACT_APP_DASHBOARD_URL
+  ? process.env.REACT_APP_DASHBOARD_URL.trim().replace(/\/+$/, "")
+  : DEFAULT_DASHBOARD_URL;
 
 export const authHttpClient: AxiosInstance = axios.create({
   baseURL: apiBaseURL,
@@ -77,6 +74,7 @@ export interface OtpVerifyResponse {
     absoluteExpiresAt: string;
   };
   accessToken: string;
+  csrfToken?: string;
 }
 
 interface BackendErrorEnvelope {

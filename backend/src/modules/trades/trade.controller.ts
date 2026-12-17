@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { FilterQuery, Types } from "mongoose";
+import { QueryFilter, Types } from "mongoose";
 import { parsePaginationParams } from "../../shared/validation/validation.middleware";
 import { TradeModel } from "./trade.model";
 import { ITrade, TRADE_SIDES, TradeSide } from "./trade.types";
@@ -37,7 +37,7 @@ export class TradeController {
         limit: rawLimit,
       } = req.query;
 
-      const filter: FilterQuery<ITrade> = { userId };
+      const filter: QueryFilter<ITrade> = { userId };
 
       if (practiceAccountId && typeof practiceAccountId === "string") {
         if (!Types.ObjectId.isValid(practiceAccountId)) {

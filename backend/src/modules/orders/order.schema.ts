@@ -196,29 +196,30 @@ export const OrderSchema = new Schema<IOrder>(
           "Order status must be one of 'RECEIVED', 'EXECUTED', or 'REJECTED'.",
       },
       validate: {
-        validator: function (this: IOrder, value: unknown): boolean {
+        validator: function (this: unknown, value: unknown): boolean {
+          const doc = this as Partial<IOrder>;
           if (value === "RECEIVED") {
             return (
-              this.executionPricePaise === undefined &&
-              this.totalValuePaise === undefined &&
-              this.executedAt === undefined &&
-              this.rejectionCode === undefined &&
-              this.rejectionReason === undefined &&
-              this.rejectedAt === undefined
+              doc.executionPricePaise === undefined &&
+              doc.totalValuePaise === undefined &&
+              doc.executedAt === undefined &&
+              doc.rejectionCode === undefined &&
+              doc.rejectionReason === undefined &&
+              doc.rejectedAt === undefined
             );
           }
           if (value === "EXECUTED") {
             return (
-              this.rejectionCode === undefined &&
-              this.rejectionReason === undefined &&
-              this.rejectedAt === undefined
+              doc.rejectionCode === undefined &&
+              doc.rejectionReason === undefined &&
+              doc.rejectedAt === undefined
             );
           }
           if (value === "REJECTED") {
             return (
-              this.executionPricePaise === undefined &&
-              this.totalValuePaise === undefined &&
-              this.executedAt === undefined
+              doc.executionPricePaise === undefined &&
+              doc.totalValuePaise === undefined &&
+              doc.executedAt === undefined
             );
           }
           return false;
@@ -256,16 +257,17 @@ export const OrderSchema = new Schema<IOrder>(
           message: "executedQuantity must be a non-negative safe integer.",
         },
         {
-          validator: function (this: IOrder, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<IOrder>;
             if (!isNonNegativeSafeInteger(value)) {
               return false;
             }
-            if (this.status === "RECEIVED" || this.status === "REJECTED") {
+            if (doc.status === "RECEIVED" || doc.status === "REJECTED") {
               return value === 0;
             }
-            if (this.status === "EXECUTED") {
+            if (doc.status === "EXECUTED") {
               return (
-                isPositiveSafeInteger(this.quantity) && value === this.quantity
+                isPositiveSafeInteger(doc.quantity) && value === doc.quantity
               );
             }
             return true;
@@ -380,11 +382,12 @@ export const OrderSchema = new Schema<IOrder>(
         message: "Invalid order rejectionCode.",
       },
       validate: {
-        validator: function (this: IOrder, value: unknown): boolean {
+        validator: function (this: unknown, value: unknown): boolean {
+          const doc = this as Partial<IOrder>;
           if (value === undefined || value === null) {
-            return this.status !== "REJECTED";
+            return doc.status !== "REJECTED";
           }
-          return this.status === "REJECTED";
+          return doc.status === "REJECTED";
         },
         message:
           "rejectionCode is only permitted when order status is REJECTED.",
@@ -401,11 +404,12 @@ export const OrderSchema = new Schema<IOrder>(
       ],
       validate: [
         {
-          validator: function (this: IOrder, value: unknown): boolean {
+          validator: function (this: unknown, value: unknown): boolean {
+            const doc = this as Partial<IOrder>;
             if (value === undefined || value === null) {
               return true;
             }
-            return this.status === "REJECTED";
+            return doc.status === "REJECTED";
           },
           message:
             "rejectionReason is only permitted when order status is REJECTED.",

@@ -435,6 +435,144 @@ export class AuthService {
   }
 
   /**
+   * Read-only lookup of the session ID associated with a presented raw refresh token.
+   * Never mutates session or token records; used to bind CSRF validation to the active
+   * session before refresh rotation or logout executes.
+   */
+  public async resolveSessionIdForRefreshToken(
+    rawRefreshToken: string
+  ): Promise<string | null> {
+    if (!rawRefreshToken || typeof rawRefreshToken !== "string") {
+      return null;
+    }
+    const tokenHash = hashRefreshToken(rawRefreshToken);
+    const record = await RefreshTokenModel.findOne({ tokenHash })
+      .select("sessionId")
+      .lean();
+    return record?.sessionId ? record.sessionId.toString() : null;
+  }
+
+  /**
+   * Strictly read-only session verification for `GET /auth/csrf` bootstrap.
+   * Validates that the presented HttpOnly refresh cookie belongs to an ACTIVE token,
+   * an ACTIVE non-expired session (both idle and absolute windows), and an ACTIVE user
+   * without mutating any database state.
+   */
+  public async resolveActiveSessionForCsrfBootstrap(
+    rawRefreshToken: string,
+    now: Date = new Date()
+  ): Promise<{ sessionId: string; userId: string }> {
+    if (!rawRefreshToken || typeof rawRefreshToken !== "string") {
+      throw new AuthError(
+        "UNAUTHORIZED",
+        "Active refresh session is required.",
+        401
+      );
+    }
+
+    const tokenHash = hashRefreshToken(rawRefreshToken);
+    const tokenRecord = await RefreshTokenModel.findOne({ tokenHash })
+      .select("sessionId userId status expiresAt")
+      .lean();
+
+    if (!tokenRecord) {
+      throw new AuthError(
+        "INVALID_REFRESH_TOKEN",
+        "Invalid refresh session.",
+        401
+      );
+    }
+
+    if (tokenRecord.status !== "ACTIVE") {
+      throw new AuthError(
+        "SESSION_REVOKED",
+        "Refresh session is no longer active.",
+        401
+      );
+    }
+
+    const [sessionDoc, userDoc] = await Promise.all([
+      SessionModel.findById(tokenRecord.sessionId)
+        .select("userId status idleExpiresAt absoluteExpiresAt")
+        .lean(),
+      UserModel.findById(tokenRecord.userId).select("status").lean(),
+    ]);
+
+    if (!sessionDoc || sessionDoc.status !== "ACTIVE") {
+      throw new AuthError(
+        "SESSION_REVOKED",
+        "Session is no longer active.",
+        401
+      );
+    }
+
+    if (
+      now.getTime() > sessionDoc.idleExpiresAt.getTime() ||
+      now.getTime() > sessionDoc.absoluteExpiresAt.getTime()
+    ) {
+      throw new AuthError(
+        "SESSION_EXPIRED",
+        "Session has expired. Please sign in again.",
+        401
+      );
+    }
+
+    if (!userDoc || userDoc.status !== "ACTIVE") {
+      throw new AuthError("USER_SUSPENDED", "User account is not active.", 403);
+    }
+
+    return {
+      sessionId: sessionDoc._id.toString(),
+      userId: sessionDoc.userId.toString(),
+    };
+  }
+
+  /**
+   * Read-only session verification by session ID (used when a valid Bearer access
+   * token bootstraps CSRF without a refresh cookie, e.g., before POST /auth/logout-all).
+   */
+  public async resolveActiveSessionById(
+    sessionId: string,
+    userId: string,
+    now: Date = new Date()
+  ): Promise<{ sessionId: string; userId: string }> {
+    if (!Types.ObjectId.isValid(sessionId) || !Types.ObjectId.isValid(userId)) {
+      throw new AuthError("UNAUTHORIZED", "Invalid session context.", 401);
+    }
+
+    const [sessionDoc, userDoc] = await Promise.all([
+      SessionModel.findById(sessionId)
+        .select("userId status idleExpiresAt absoluteExpiresAt")
+        .lean(),
+      UserModel.findById(userId).select("status").lean(),
+    ]);
+
+    if (
+      !sessionDoc ||
+      sessionDoc.status !== "ACTIVE" ||
+      sessionDoc.userId.toString() !== userId
+    ) {
+      throw new AuthError("SESSION_REVOKED", "Session is no longer active.", 401);
+    }
+
+    if (
+      now.getTime() > sessionDoc.idleExpiresAt.getTime() ||
+      now.getTime() > sessionDoc.absoluteExpiresAt.getTime()
+    ) {
+      throw new AuthError("SESSION_EXPIRED", "Session has expired.", 401);
+    }
+
+    if (!userDoc || userDoc.status !== "ACTIVE") {
+      throw new AuthError("USER_SUSPENDED", "User account is not active.", 403);
+    }
+
+    return {
+      sessionId: sessionDoc._id.toString(),
+      userId: sessionDoc.userId.toString(),
+    };
+  }
+
+  /**
    * Rotates an opaque refresh token with complete historical reuse detection:
    * - Hashes presented token and searches RefreshToken records.
    * - If token is unknown: returns 401 (does NOT revoke unrelated sessions).

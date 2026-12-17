@@ -473,9 +473,15 @@ export interface AuthSessionDto {
   absoluteExpiresAt: string;
 }
 
+export interface AuthCsrfResponse {
+  success: boolean;
+  csrfToken: string;
+}
+
 export interface AuthRefreshResponse {
   success: boolean;
   accessToken: string;
+  csrfToken?: string;
   user: AuthUserDto;
   session: AuthSessionDto;
 }

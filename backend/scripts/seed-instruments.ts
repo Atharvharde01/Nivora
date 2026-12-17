@@ -9,6 +9,10 @@ import {
   isValidInstrumentSymbol,
 } from "../src/modules/instruments/instrument.schema";
 import {
+  AllowedInitTargetDb,
+  parseTargetDbCliArg,
+} from "./db-init";
+import {
   buildNseInstrumentSeedCatalog,
   INSTRUMENT_SECTOR_METADATA,
   InstrumentSeedRecord,
@@ -228,6 +232,7 @@ export function parseSeedCliArgs(argv: readonly string[]): SeedExecutionMode {
  */
 export async function runInstrumentSeed(options: {
   mode?: SeedExecutionMode;
+  targetDb?: AllowedInitTargetDb;
   config?: EnvConfig;
   catalog?: readonly InstrumentSeedRecord[];
   priceUpdatedAt?: Date;
@@ -235,6 +240,7 @@ export async function runInstrumentSeed(options: {
   verbose?: boolean;
 } = {}): Promise<SeedInstrumentsResult> {
   const mode: SeedExecutionMode = options.mode ?? "dry-run";
+  const targetDb: AllowedInitTargetDb = options.targetDb ?? "Nivora";
   const requireStrictRole = options.requireStrictRole ?? true;
   const verbose = options.verbose ?? true;
   const effectivePriceUpdatedAt = options.priceUpdatedAt ?? new Date();
@@ -279,17 +285,33 @@ export async function runInstrumentSeed(options: {
     }
   }
 
-  if (config.nodeEnv !== "development") {
+  if (targetDb !== "Nivora" && targetDb !== "nivora_staging") {
+    throw new Error(
+      `PREFLIGHT_TARGET_SAFETY_FAILED: Unsupported targetDb '${String(targetDb)}'. Allowed targets are strictly 'Nivora' or 'nivora_staging'.`
+    );
+  }
+
+  if (targetDb === "Nivora" && config.nodeEnv !== "development") {
     throw new Error(
       `PREFLIGHT_TARGET_SAFETY_FAILED: NODE_ENV must be 'development'. Current value: '${config.nodeEnv}'.`
     );
   }
 
+  if (
+    targetDb === "nivora_staging" &&
+    config.nodeEnv !== "development" &&
+    config.nodeEnv !== "production"
+  ) {
+    throw new Error(
+      `PREFLIGHT_TARGET_SAFETY_FAILED: Staging instrument seed requires NODE_ENV 'development' or 'production'. Got '${config.nodeEnv}'.`
+    );
+  }
+
   const url = new URL(config.mongoUrl);
   const targetDbFromUri = url.pathname.replace(/^\//, "");
-  if (targetDbFromUri !== "Nivora") {
+  if (targetDbFromUri !== targetDb) {
     throw new Error(
-      `PREFLIGHT_TARGET_SAFETY_FAILED: MONGO_URL database path must be exactly '/Nivora'. Got: '/${targetDbFromUri}'.`
+      `PREFLIGHT_TARGET_SAFETY_FAILED: MONGO_URL database path must be exactly '/${targetDb}'. Got: '/${targetDbFromUri}'.`
     );
   }
 
@@ -312,9 +334,9 @@ export async function runInstrumentSeed(options: {
 
   try {
     const activeDbName = db.databaseName;
-    if (activeDbName !== "Nivora") {
+    if (activeDbName !== targetDb) {
       throw new Error(
-        `PREFLIGHT_TARGET_SAFETY_FAILED: Active database is '${activeDbName}', expected strictly 'Nivora'.`
+        `PREFLIGHT_TARGET_SAFETY_FAILED: Active database is '${activeDbName}', expected strictly '${targetDb}'.`
       );
     }
 
@@ -349,17 +371,18 @@ export async function runInstrumentSeed(options: {
       const roles = (connStatus.authInfo?.authenticatedUserRoles ?? []).map(
         (r: { role: string; db: string }) => `${r.role}@${r.db}`
       );
-      const hasStrictNivoraRole = roles.includes("readWrite@Nivora");
+      const expectedRole = `readWrite@${targetDb}`;
+      const hasStrictTargetRole = roles.includes(expectedRole);
       const hasBroadAdminRole = roles.some(
         (r: string) =>
           r.includes("admin") || r.includes("AnyDatabase") || r.includes("root")
       );
 
-      if (!hasStrictNivoraRole || hasBroadAdminRole) {
+      if (!hasStrictTargetRole || hasBroadAdminRole) {
         throw new Error(
           `PREFLIGHT_PERMISSION_CHECK_FAILED: Authenticated role is [${roles.join(
             ", "
-          )}], expected strictly 'readWrite@Nivora'.`
+          )}], expected strictly '${expectedRole}'.`
         );
       }
     }
@@ -532,14 +555,17 @@ if (
 ) {
   dotenv.config();
   let mode: SeedExecutionMode;
+  let targetDb: AllowedInitTargetDb;
   try {
-    mode = parseSeedCliArgs(process.argv.slice(2));
+    const cliArgs = process.argv.slice(2);
+    mode = parseSeedCliArgs(cliArgs);
+    targetDb = parseTargetDbCliArg(cliArgs);
   } catch (err: unknown) {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
 
-  runInstrumentSeed({ mode })
+  runInstrumentSeed({ mode, targetDb })
     .then((result) => {
       console.log("SEED EXECUTION SUMMARY:");
       console.log(

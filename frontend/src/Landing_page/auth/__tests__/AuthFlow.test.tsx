@@ -25,6 +25,7 @@ import Signup from "../../signup/Signup";
 import Navbar from "../../Navbar";
 import {
   AuthClientError,
+  authHttpClient,
   dashboardURL,
   FrontendAuthApi,
 } from "../../../api/authClient";
@@ -342,5 +343,89 @@ describe("Unified Signup Page (/signup) — Compulsory Full Name & Email OTP Flo
     fireEvent.click(screen.getByRole("button", { name: "(change)" }));
     expect(screen.getByTestId("email-entry-step")).toBeInTheDocument();
     expect(screen.getByLabelText(/Full Name/i)).toHaveValue("NIVORA Test User");
+  });
+});
+
+describe("Phase 6.5.1 — Cross-Origin Credentialed Auth & Zero document.cookie Dependency", () => {
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("configures authHttpClient with withCredentials: true for host-only API cookies", () => {
+    expect(authHttpClient.defaults.withCredentials).toBe(true);
+  });
+
+  test("handles session-bound csrfToken in OTP verify response without reading document.cookie or storing tokens", async () => {
+    const cookieGetterSpy = jest.spyOn(document, "cookie", "get").mockReturnValue("");
+    const storageSetSpy = jest.spyOn(Storage.prototype, "setItem");
+
+    jest.spyOn(FrontendAuthApi, "requestOtp").mockResolvedValue({
+      success: true,
+      message: "If the email is valid, a verification code has been sent.",
+      resendCooldownSeconds: 60,
+    });
+    jest.spyOn(FrontendAuthApi, "verifyOtp").mockResolvedValue({
+      success: true,
+      isNewUser: false,
+      user: {
+        id: "user-existing-1",
+        userId: "user-existing-1",
+        email: "returning@nivora.in",
+        displayName: "Registered Name",
+        status: "ACTIVE",
+        onboardingCompleted: true,
+      },
+      session: {
+        id: "sess-existing-1",
+        status: "ACTIVE",
+        idleExpiresAt: "2026-11-26T00:00:00.000Z",
+        absoluteExpiresAt: "2026-12-19T00:00:00.000Z",
+      },
+      accessToken: "ephemeral-access-jwt",
+      csrfToken: "0123456789abcdef0123456789abcdef.signedhmacvalue",
+    });
+    const redirectSpy = jest.fn();
+
+    render(
+      <MemoryRouter initialEntries={["/signup"]}>
+        <Signup onRedirect={redirectSpy} />
+      </MemoryRouter>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Full Name/i), {
+      target: { value: "Different Typed Name" },
+    });
+    fireEvent.change(screen.getByLabelText(/Email Address/i), {
+      target: { value: "returning@nivora.in" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Get OTP" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("otp-verification-step")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Enter 6-digit OTP"), {
+      target: { value: "654321" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(redirectSpy).toHaveBeenCalledWith(dashboardURL);
+    });
+
+    const targetUrl = redirectSpy.mock.calls[0][0] as string;
+    expect(targetUrl).not.toContain("ephemeral-access-jwt");
+    expect(targetUrl).not.toContain("signedhmacvalue");
+    expect(targetUrl).not.toContain("csrf");
+    expect(cookieGetterSpy).not.toHaveBeenCalled();
+    expect(storageSetSpy).not.toHaveBeenCalled();
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
   });
 });
