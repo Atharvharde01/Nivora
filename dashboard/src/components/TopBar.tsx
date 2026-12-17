@@ -86,7 +86,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <Link to="/" className="topbar-brand" title="NIVORA Dashboard">
           <img
-            src="/nivora-logo.svg"
+            src={`${process.env.PUBLIC_URL}/nivora-logo.svg`}
             alt="NIVORA Logo"
             className="topbar-logo"
             height={28}

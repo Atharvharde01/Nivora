@@ -6,15 +6,15 @@ Every variable below is verified directly against source code (`backend/src/conf
 
 ## 1. Environment Topology Separation
 
-| Layer | Local | Staging | Production |
+| Layer | Local | Hosted Demo (Single-Origin Vercel + Render) | Future Isolated Production |
 |---|---|---|---|
-| **Backend URL** | `http://localhost:5000` | `https://api.staging.<owned-domain>` | `https://api.<owned-domain>` |
-| **Frontend URL** | `http://localhost:3000` | `https://www.staging.<owned-domain>` | `https://www.<owned-domain>` |
-| **Dashboard URL** | `http://localhost:3001` | `https://app.staging.<owned-domain>` | `https://app.<owned-domain>` |
-| **MongoDB Atlas DB** | Local dev DB (`Nivora`) | Dedicated `nivora_staging` DB/cluster | Dedicated `nivora_prod` DB/cluster |
-| **Approval Required** | None | Manual dispatch (optional reviewer) | Manual dispatch (`main` only) + Required Reviewer |
+| **Backend URL** | `http://localhost:5000` | `https://nivora-backend.onrender.com` *(proxied via Vercel)* | `https://api.<owned-domain>` *(or dedicated Render proxy)* |
+| **Frontend URL** | `http://localhost:3000` | `https://nivora-demo.vercel.app` | `https://www.<owned-domain>` |
+| **Dashboard URL** | `http://localhost:3001` | `https://nivora-demo.vercel.app/dashboard` | `https://app.<owned-domain>` *(or `/dashboard`)* |
+| **MongoDB Atlas DB** | Existing `Nivora` DB | Existing `Nivora` DB (`nivora_app`) — *back up before sharing publicly* | Dedicated `nivora_prod` DB/cluster |
+| **Approval Required** | None | Manual dispatch / deploy | Manual dispatch (`main` only) + Required Reviewer |
 
-> **Hard Isolation Rule:** Never share the development or production MongoDB database with staging, and never reuse JWT/OTP signing secrets across environments.
+> **Current Demo Database Decision:** The hosted demo intentionally reuses the existing populated `Nivora` database (`nivora_app`) with **no** `db:init` or seed run. `nivora_staging` remains unused (do not delete). For future isolated production, use a separate `nivora_prod` cluster and never reuse JWT/OTP signing secrets across environments.
 
 ---
 
@@ -24,9 +24,9 @@ Every variable below is verified directly against source code (`backend/src/conf
 |---|---|---|---|---|---|
 | `NODE_ENV` | No | `development` | `production` | `production` | Must be `development`, `test`, or `production` |
 | `PORT` | No | `5000` | Auto-injected by Render | Auto-injected by Render | Integer `1–65535` (defaults to `5000`) |
-| `MONGO_URL` | **YES** | Dev Atlas URI | Staging Atlas URI (dedicated user) | Prod Atlas URI (dedicated user) | Valid `mongodb://` or `mongodb+srv://`, replica-set required |
-| `FRONTEND_URL` | No | `http://localhost:3000` | `https://<staging-frontend>` | `https://<prod-frontend>` | HTTPS non-localhost origin in production; no path/trailing slash |
-| `DASHBOARD_URL` | No | `http://localhost:3001` | `https://<staging-dashboard>` | `https://<prod-dashboard>` | HTTPS non-localhost origin in production; no path/trailing slash |
+| `MONGO_URL` | **YES** | Existing `Nivora` Atlas URI | Existing `Nivora` Atlas URI (`nivora_app`) | Prod Atlas URI (dedicated user) | Valid `mongodb://` or `mongodb+srv://`, replica-set required |
+| `FRONTEND_URL` | No | `http://localhost:3000` | `https://nivora-demo.vercel.app` | `https://<prod-frontend>` | HTTPS non-localhost origin in production; no path/trailing slash |
+| `DASHBOARD_URL` | No | `http://localhost:3001` | `https://nivora-demo.vercel.app` *(NO `/dashboard`)* | `https://<prod-dashboard>` | HTTPS non-localhost origin in production; no path/trailing slash |
 | `OTP_HMAC_SECRET` | **YES** | Dev 32+ char key | Unique random 64-hex key | Unique random 64-hex key | Required `>= 32` chars when `NODE_ENV=production` |
 | `JWT_ACCESS_SECRET` | **YES** | Dev 32+ char key | Unique random 64-hex key | Unique random 64-hex key | Required `>= 32` chars when `NODE_ENV=production` |
 | `JWT_ISSUER` | No | `nivora-api` | `nivora-api` | `nivora-api` | Optional (defaults to `nivora-api`) |
@@ -39,7 +39,7 @@ Every variable below is verified directly against source code (`backend/src/conf
 | `BREVO_SENDER_EMAIL` | No | Verified sender | Verified staging sender | Verified prod sender | Valid email (`<= 254` chars), required in prod |
 | `BREVO_SENDER_NAME` | No | `NIVORA` | `NIVORA Staging` | `NIVORA` | Optional (defaults to `NIVORA`) |
 | `ENABLE_SWAGGER_UI` | No | `true` (auto) | `false` | `false` | Disabled by default in production (`false`) |
-| `TRUST_PROXY` | No | `false` | Verify empirically (`1` or `2`) | Exact verified Render hop count | Defaults to `false`; verify `X-Forwarded-For` on staging first |
+| `TRUST_PROXY` | No | `false` | Start `false`; verify empirically behind Vercel + Render | Exact verified hop count | Defaults to `false`; verify `X-Forwarded-For` on live Render first |
 | `MARKET_SIMULATION_ENABLED` | No | `true` | `true` (single instance ONLY) | `true` (single instance ONLY) | Defaults to `false` in production; enable on **one** process only |
 | `MARKET_SIMULATION_INTERVAL_MS` | No | `5000` | `5000` | `5000` | Integer `500–300000` (default `5000`) |
 | `MARKET_SIMULATION_MAX_MOVE_BPS` | No | `75` | `75` | `75` | Integer `5–500` (default `75` = 0.75%) |
@@ -51,17 +51,18 @@ Every variable below is verified directly against source code (`backend/src/conf
 | Variable | Secret? | Local Value | Vercel Preview (Staging) | Vercel Production |
 |---|---|---|---|---|
 | `PORT` | No | `3000` | *(not used by Vercel)* | *(not used by Vercel)* |
-| `REACT_APP_API_URL` | No (Public) | `http://localhost:5000` | `https://<staging-api-origin>` | `https://<prod-api-origin>` |
-| `REACT_APP_DASHBOARD_URL` | No (Public) | `http://localhost:3001` | `https://<staging-dashboard-origin>` | `https://<prod-dashboard-origin>` |
+| `REACT_APP_API_URL` | No (Public) | `http://localhost:5000` | `/` *(injected by `scripts/build-vercel.mjs`)* | `/` *(or custom API origin)* |
+| `REACT_APP_DASHBOARD_URL` | No (Public) | `http://localhost:3001` | `/dashboard` *(injected by `scripts/build-vercel.mjs`)* | `/dashboard` *(or custom dashboard origin)* |
 
 ---
 
 ## 4. Trading Dashboard Variables (`dashboard/src/api/client.ts` — Vercel Build-Time Public)
 
-| Variable | Secret? | Local Value | Vercel Preview (Staging) | Vercel Production |
+| Variable | Secret? | Local Value | Single-Origin Vercel | Future Split Production |
 |---|---|---|---|---|
 | `PORT` | No | `3001` | *(not used by Vercel)* | *(not used by Vercel)* |
-| `REACT_APP_API_URL` | No (Public) | `http://localhost:5000` | `https://<staging-api-origin>` | `https://<prod-api-origin>` |
-| `REACT_APP_FRONTEND_URL` | No (Public) | `http://localhost:3000` | `https://<staging-frontend-origin>` | `https://<prod-frontend-origin>` |
+| `PUBLIC_URL` | No (Public) | *(unset)* | `/dashboard` *(injected by `scripts/build-vercel.mjs`)* | `/dashboard` *(or unset if root)* |
+| `REACT_APP_API_URL` | No (Public) | `http://localhost:5000` | `/` *(injected by `scripts/build-vercel.mjs`)* | `/` *(or custom API origin)* |
+| `REACT_APP_FRONTEND_URL` | No (Public) | `http://localhost:3000` | `/` *(injected by `scripts/build-vercel.mjs`)* | `/` *(or custom frontend origin)* |
 
 > **Security Rule:** Never store `MONGO_URL`, `JWT_ACCESS_SECRET`, `OTP_HMAC_SECRET`, `BREVO_API_KEY`, or deploy hook URLs in `REACT_APP_*` or `VITE_*` variables — React embeds them verbatim into client JavaScript bundles.

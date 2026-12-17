@@ -48,16 +48,43 @@ export const API_TIMEOUT_MS = 10000;
 export const CSRF_COOKIE_NAME = "XSRF-TOKEN";
 export const CSRF_HEADER_NAME = "X-CSRF-Token";
 
+export function resolveDashboardApiBaseUrl(
+  rawEnvUrl: string | undefined,
+  nodeEnv: string | undefined
+): string {
+  if (rawEnvUrl && rawEnvUrl.trim().length > 0) {
+    return rawEnvUrl.trim().replace(/\/+$/, "");
+  }
+  return nodeEnv === "production" ? "" : DEFAULT_API_URL;
+}
+
+export function resolveFrontendUrl(
+  rawEnvUrl: string | undefined,
+  nodeEnv: string | undefined
+): string {
+  if (rawEnvUrl && rawEnvUrl.trim().length > 0) {
+    const normalized = rawEnvUrl.trim().replace(/\/+$/, "");
+    return normalized || "/";
+  }
+  return nodeEnv === "production" ? "/" : DEFAULT_FRONTEND_URL;
+}
+
+// Inline literal check lets CRA/Terser dead-code-eliminate localhost fallbacks in production builds.
 export const baseURL = process.env.REACT_APP_API_URL
   ? process.env.REACT_APP_API_URL.trim().replace(/\/+$/, "")
+  : process.env.NODE_ENV === "production"
+  ? ""
   : DEFAULT_API_URL;
 
 export const frontendURL = process.env.REACT_APP_FRONTEND_URL
-  ? process.env.REACT_APP_FRONTEND_URL.trim().replace(/\/+$/, "")
+  ? process.env.REACT_APP_FRONTEND_URL.trim().replace(/\/+$/, "") || "/"
+  : process.env.NODE_ENV === "production"
+  ? "/"
   : DEFAULT_FRONTEND_URL;
 
-export function getFrontendSignupUrl(): string {
-  return `${frontendURL}/signup`;
+export function getFrontendSignupUrl(baseFrontendUrl: string = frontendURL): string {
+  const normalized = baseFrontendUrl.trim().replace(/\/+$/, "");
+  return normalized ? `${normalized}/signup` : "/signup";
 }
 
 /**

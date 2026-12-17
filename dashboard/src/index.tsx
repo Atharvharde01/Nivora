@@ -9,10 +9,12 @@ if (!rootElement) {
   throw new Error("Failed to find root element with id 'root'");
 }
 
+const routerBasename = (process.env.PUBLIC_URL || "").trim().replace(/\/+$/, "");
+
 const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
-    <BrowserRouter>
+    <BrowserRouter basename={routerBasename || undefined}>
       <Routes>
         <Route path="/*" element={<Home />} />
       </Routes>

@@ -27,7 +27,11 @@ import {
   AuthClientError,
   authHttpClient,
   dashboardURL,
+  DEFAULT_API_URL,
+  DEFAULT_DASHBOARD_URL,
   FrontendAuthApi,
+  resolveDashboardUrl,
+  resolveFrontendApiBaseUrl,
 } from "../../../api/authClient";
 import {
   maskEmailAddress,
@@ -75,6 +79,26 @@ describe("Frontend Email OTP Auth Utilities", () => {
   test("masks email address for OTP confirmation screen", () => {
     expect(maskEmailAddress("atharv@example.com")).toMatch(/^at\*+v@example\.com$/);
     expect(maskEmailAddress("ab@example.com")).toBe("a***@example.com");
+  });
+
+  test("resolves same-origin relative URLs in production and preserves localhost defaults in dev/test", () => {
+    expect(resolveFrontendApiBaseUrl(undefined, "development")).toBe(DEFAULT_API_URL);
+    expect(resolveFrontendApiBaseUrl(undefined, "test")).toBe(DEFAULT_API_URL);
+    expect(resolveFrontendApiBaseUrl(undefined, "production")).toBe("");
+    expect(resolveFrontendApiBaseUrl("   ", "production")).toBe("");
+    expect(resolveFrontendApiBaseUrl("/", "production")).toBe("");
+    expect(resolveFrontendApiBaseUrl("https://api.nivora.example///", "production")).toBe(
+      "https://api.nivora.example"
+    );
+
+    expect(resolveDashboardUrl(undefined, "development")).toBe(DEFAULT_DASHBOARD_URL);
+    expect(resolveDashboardUrl(undefined, "test")).toBe(DEFAULT_DASHBOARD_URL);
+    expect(resolveDashboardUrl(undefined, "production")).toBe("/dashboard");
+    expect(resolveDashboardUrl("/", "production")).toBe("/dashboard");
+    expect(resolveDashboardUrl("/dashboard/", "production")).toBe("/dashboard");
+    expect(resolveDashboardUrl("https://app.nivora.example/", "production")).toBe(
+      "https://app.nivora.example"
+    );
   });
 });
 

@@ -1,14 +1,20 @@
 # NIVORA — MongoDB Atlas Setup (Staging & Production Separation)
 
-## 1. Strict Environment Database Separation
+## 1. Environment Database Topology & Current Hosted Demo Decision
 
-Never reuse the local development database (`Nivora`) for staging or production, and never allow staging tests to connect to the production database.
+> **Active Hosted Demo Decision:** The first public demo on Render intentionally reuses the existing populated **`Nivora`** database (`nivora_app`, `readWrite@Nivora`).
+> - Do **NOT** create another database or run `db:init`, `seed-instruments`, or `seed-market-history`.
+> - Do **NOT** drop, reset, truncate, or migrate existing collections.
+> - Leave the previously created `nivora_staging` database and `nivora_staging_app` user **unused** (do not delete them yet).
+> - Because the hosted demo reads and writes `Nivora`, take a backup/export before sharing the public URL widely.
+> - For any future dedicated production deployment, isolate it on a separate `nivora_prod` cluster/database.
 
-| Environment | Database / Cluster | Dedicated DB User | Required Role |
+| Environment | Database / Cluster | Database User | Required Role |
 |---|---|---|---|
-| **Local Dev** | Existing dev Atlas cluster (`Nivora`) | Dev user | `readWrite@Nivora` |
-| **Staging** | Separate staging Atlas cluster or isolated `nivora_staging` DB | `nivora_staging_app` | Strictly `readWrite@nivora_staging` |
-| **Production** | Dedicated Production Atlas cluster (`M10+` recommended, `nivora_prod`) | `nivora_prod_app` | Strictly `readWrite@nivora_prod` |
+| **Local Dev** | Existing Atlas cluster (`Nivora`) | `nivora_app` | `readWrite@Nivora` |
+| **Hosted Demo (Current)** | Existing Atlas cluster (`Nivora`) | `nivora_app` | `readWrite@Nivora` |
+| **Staging (Unused / Optional)** | Existing `nivora_staging` DB *(currently unused)* | `nivora_staging_app` | Strictly `readWrite@nivora_staging` |
+| **Production (Future)** | Dedicated Production Atlas cluster (`M10+` recommended, `nivora_prod`) | `nivora_prod_app` | Strictly `readWrite@nivora_prod` |
 
 **Mandatory Atlas Requirements:**
 - **Replica Set Required:** NIVORA executes multi-document ACID MongoDB transactions (`withTransaction`) for order execution, balance debits/credits, holdings, ledger entries, watchlist mutations, and market ticks. Standalone instances are unsupported.

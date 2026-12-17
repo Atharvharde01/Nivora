@@ -1,10 +1,10 @@
 # NIVORA — Render Backend Deployment Setup
 
-## 1. Service Configuration (Staging & Production — Separate Services)
+## 1. Service Configuration (Hosted Demo & Future Separate Production)
 
-Create **two distinct Render Web Services** (never share one service or database between staging and production):
-- **Staging:** e.g. `nivora-backend-staging` (branch: `dashboard`, **Auto-Deploy: Off** — triggered via GitHub Actions `staging-deploy.yml` after CI passes).
-- **Production:** e.g. `nivora-backend-production` (branch: `main`, **Auto-Deploy: Off** — triggered via GitHub Actions `production-deploy.yml` after CI + approval).
+For the **current single-origin hosted demo**, create one Render Web Service:
+- **Hosted Demo Backend:** `nivora-backend` -> `https://nivora-backend.onrender.com` (branch: `dashboard`, **Auto-Deploy: Off** — triggered manually or via GitHub Actions after CI passes).
+- **Future Dedicated Production:** Create a separate Render Web Service (e.g. `nivora-backend-production`, branch `main`, **Auto-Deploy: Off**) with its own dedicated production database and secrets before serving external production traffic.
 
 | Setting | Verified Value |
 |---|---|
@@ -20,7 +20,8 @@ Create **two distinct Render Web Services** (never share one service or database
 > - Never run `npm run dev` (`tsx watch`) in staging or production.
 > - Never run `npm run db:init` automatically in the Render build or start command.
 > - Backend binds explicitly to `0.0.0.0` and listens on `process.env.PORT` automatically injected by Render (local development port remains `5000`).
-> - Attach custom domain `api.staging.<owned-domain>` (staging) or `api.<owned-domain>` (production) in Render -> **Settings -> Custom Domains** so TLS is provisioned and frontend/dashboard/API remain same-site.
+> - Set **both** `FRONTEND_URL` and `DASHBOARD_URL` to the exact Vercel origin (e.g. `https://nivora-demo.vercel.app`) with **no trailing slash and no `/dashboard` path**.
+> - If your Render hostname differs from `https://nivora-backend.onrender.com`, update the 4 external rewrite `destination` URLs in root `vercel.json` to match.
 > - Copy the service's static outbound IP ranges from Render -> **Connect -> Outbound** and add them to MongoDB Atlas **Network Access** instead of permanently using `0.0.0.0/0`.
 
 ---
@@ -37,13 +38,13 @@ Create **two distinct Render Web Services** (never share one service or database
 
 ## 3. Reverse Proxy & `TRUST_PROXY` Staging Verification (Mandatory)
 
-Render routes inbound traffic through Cloudflare edge servers and Render load balancers before Express receives the request (`backend/src/app.ts` defaults `trust proxy` to `false`).
+Render (and the upstream Vercel reverse proxy) routes inbound traffic through Vercel edge, Cloudflare edge servers, and Render load balancers before Express receives the request (`backend/src/app.ts` defaults `trust proxy` to `false`).
 
-Before setting `TRUST_PROXY` in production:
-1. Deploy the staging backend with `TRUST_PROXY=false`.
-2. Send a test request from a known client IP and inspect Render request headers (`x-forwarded-for`, `cf-connecting-ip`).
-3. Determine the exact hop count added by Cloudflare + Render (typically `1` or `2`).
-4. Set `TRUST_PROXY=<exact_hop_count>` on staging, verify rate limiting keys by client IP and rejects spoofed `X-Forwarded-For` values, then mirror the verified hop count to production.
+Before setting `TRUST_PROXY` to a non-false value:
+1. Deploy the backend with `TRUST_PROXY=false`.
+2. Send a test request through the Vercel URL from a known client IP and inspect Render request headers (`x-forwarded-for`, `cf-connecting-ip`).
+3. Determine the exact hop count added by Vercel + Cloudflare + Render.
+4. Set `TRUST_PROXY=<exact_hop_count>`, verify rate limiting keys by client IP and rejects spoofed `X-Forwarded-For` values, then mirror the verified hop count to any future production service.
 
 ---
 

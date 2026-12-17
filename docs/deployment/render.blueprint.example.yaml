@@ -7,7 +7,7 @@
 
 services:
   - type: web
-    name: nivora-backend-staging
+    name: nivora-backend
     runtime: node
     plan: free
     region: singapore
@@ -47,7 +47,7 @@ services:
       - key: BREVO_SENDER_EMAIL
         sync: false
       - key: BREVO_SENDER_NAME
-        value: NIVORA Staging
+        value: NIVORA
       - key: ENABLE_SWAGGER_UI
         value: "false"
       - key: TRUST_PROXY
