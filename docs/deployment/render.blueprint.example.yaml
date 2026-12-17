@@ -14,7 +14,7 @@ services:
     branch: dashboard
     rootDir: backend
     autoDeploy: false
-    buildCommand: npm ci && npm run build
+    buildCommand: MONGOMS_DISABLE_POSTINSTALL=1 npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /health/ready
     envVars:

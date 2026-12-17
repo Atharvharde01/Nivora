@@ -10,7 +10,7 @@ For the **current single-origin hosted demo**, create one Render Web Service:
 |---|---|
 | **Runtime** | Node (`22.x` LTS; set `NODE_VERSION=22` if needed) |
 | **Root Directory** | `backend` |
-| **Build Command** | `npm ci && npm run build` |
+| **Build Command** | `MONGOMS_DISABLE_POSTINSTALL=1 npm ci --include=dev && npm run build` |
 | **Start Command** | `npm start` (`node dist/index.js`) |
 | **Health Check Path** | `/health/ready` |
 | **Instance Count** | **1** (single-instance MVP; required while market simulation runs in-process) |
@@ -18,6 +18,7 @@ For the **current single-origin hosted demo**, create one Render Web Service:
 
 > **Important:**
 > - Never run `npm run dev` (`tsx watch`) in staging or production.
+> - Because `NODE_ENV=production` causes `npm ci` to skip `devDependencies` (including the locked `typescript@5.4.5` compiler and `@types/*`), keep `--include=dev` in the Render Build Command (so Render never falls back to a mismatched global `tsc`) and keep `MONGOMS_DISABLE_POSTINSTALL=1` so `mongodb-memory-server` does not download a test `mongod` binary during build.
 > - Never run `npm run db:init` automatically in the Render build or start command.
 > - Backend binds explicitly to `0.0.0.0` and listens on `process.env.PORT` automatically injected by Render (local development port remains `5000`).
 > - Set **both** `FRONTEND_URL` and `DASHBOARD_URL` to the exact Vercel origin (e.g. `https://nivora-demo.vercel.app`) with **no trailing slash and no `/dashboard` path**.
