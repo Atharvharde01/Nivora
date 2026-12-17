@@ -8,7 +8,11 @@ import {
   setTokenGetter,
   setOnUnauthorized,
   DEFAULT_API_URL,
+  DEFAULT_FRONTEND_URL,
   API_TIMEOUT_MS,
+  getFrontendSignupUrl,
+  resolveDashboardApiBaseUrl,
+  resolveFrontendUrl,
   WatchlistApi,
   InstrumentsApi,
   OrdersApi,
@@ -26,6 +30,34 @@ describe("API Client Configuration & Interceptors", () => {
   test("configures default baseURL and timeout", () => {
     expect(apiClient.defaults.baseURL).toBe(DEFAULT_API_URL);
     expect(apiClient.defaults.timeout).toBe(API_TIMEOUT_MS);
+  });
+
+  test("resolves same-origin relative URLs in production and prevents protocol-relative signup URLs", () => {
+    expect(resolveDashboardApiBaseUrl(undefined, "development")).toBe(DEFAULT_API_URL);
+    expect(resolveDashboardApiBaseUrl(undefined, "test")).toBe(DEFAULT_API_URL);
+    expect(resolveDashboardApiBaseUrl(undefined, "production")).toBe("");
+    expect(resolveDashboardApiBaseUrl("/", "production")).toBe("");
+    expect(resolveDashboardApiBaseUrl("https://api.nivora.example/", "production")).toBe(
+      "https://api.nivora.example"
+    );
+
+    expect(resolveFrontendUrl(undefined, "development")).toBe(DEFAULT_FRONTEND_URL);
+    expect(resolveFrontendUrl(undefined, "test")).toBe(DEFAULT_FRONTEND_URL);
+    expect(resolveFrontendUrl(undefined, "production")).toBe("/");
+    expect(resolveFrontendUrl("/", "production")).toBe("/");
+    expect(resolveFrontendUrl("https://nivora-demo.vercel.app///", "production")).toBe(
+      "https://nivora-demo.vercel.app"
+    );
+
+    expect(getFrontendSignupUrl("/")).toBe("/signup");
+    expect(getFrontendSignupUrl("///")).toBe("/signup");
+    expect(getFrontendSignupUrl("")).toBe("/signup");
+    expect(getFrontendSignupUrl("https://nivora-demo.vercel.app/")).toBe(
+      "https://nivora-demo.vercel.app/signup"
+    );
+    expect(getFrontendSignupUrl("http://localhost:3000")).toBe(
+      "http://localhost:3000/signup"
+    );
   });
 
   test("injects Bearer token into request headers when token getter returns a token", async () => {

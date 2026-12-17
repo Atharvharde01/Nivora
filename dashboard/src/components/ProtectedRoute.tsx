@@ -50,7 +50,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
         }}
       >
         <img
-          src="/nivora-logo.svg"
+          src={`${process.env.PUBLIC_URL}/nivora-logo.svg`}
           alt="NIVORA"
           style={{ height: 36, marginBottom: 20 }}
         />
@@ -80,7 +80,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
         }}
       >
         <img
-          src="/nivora-logo.svg"
+          src={`${process.env.PUBLIC_URL}/nivora-logo.svg`}
           alt="NIVORA"
           style={{ height: 36, marginBottom: 16 }}
         />

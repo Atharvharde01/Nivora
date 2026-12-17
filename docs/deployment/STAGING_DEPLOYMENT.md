@@ -1,12 +1,12 @@
 # NIVORA — Staging Deployment Runbook
 
-## 1. Prerequisites Before First Staging Deploy
+## 1. Prerequisites Before First Hosted Demo Deploy (Single-Origin)
 
-1. **Custom Domain & DNS:** Own a domain with DNS access for same-site HTTPS staging subdomains: `www.staging.<owned-domain>`, `app.staging.<owned-domain>`, and `api.staging.<owned-domain>`.
-2. **MongoDB Atlas Staging DB:** Provision a separate staging database/cluster with dedicated user `nivora_staging_app` (`readWrite@nivora_staging`), allowlist Render's outbound IPs (`Connect -> Outbound` — never permanent `0.0.0.0/0`), and run the controlled idempotent init & seed commands (`--target-db=nivora_staging`) from [MONGODB_ATLAS_SETUP.md](./MONGODB_ATLAS_SETUP.md).
-3. **Render Staging Web Service:** Create `nivora-backend-staging` (`rootDir: backend`, `branch: dashboard`, `autoDeploy: false`, build `npm ci && npm run build`, start `npm start`, health check `/health/ready`, `1` instance), attach custom domain `api.staging.<owned-domain>`, and populate all staging runtime environment variables from [ENVIRONMENT_MATRIX.md](./ENVIRONMENT_MATRIX.md).
-4. **Vercel Staging Projects (Two Separate Projects):** Connect `frontend/` and `dashboard/` to `Atharvharde01/Nivora` with Production Branch kept on **`main`**, assign branch-specific custom domains (`www.staging.<owned-domain>` and `app.staging.<owned-domain>`) to branch **`dashboard`**, and set Preview `REACT_APP_*` URLs to the staging HTTPS domains (never secrets).
-5. **GitHub Environment `staging`:** Restrict deployment branch to `dashboard`, add `RENDER_STAGING_DEPLOY_HOOK_URL` under Secrets, and add `STAGING_API_URL`, `STAGING_FRONTEND_URL`, `STAGING_DASHBOARD_URL` under Variables.
+1. **No Custom Domain Required:** Both React apps are served from one Vercel project (e.g. `https://nivora-demo.vercel.app/` for the frontend and `https://nivora-demo.vercel.app/dashboard` for the dashboard). Root `vercel.json` reverse-proxies `/auth/*`, `/api/*`, and `/health*` internally to Render (`https://nivora-backend.onrender.com`).
+2. **Existing MongoDB Atlas DB (`Nivora`):** Reuse the existing populated `Nivora` database (`nivora_app`, `readWrite@Nivora`). **Do NOT** run `db:init`, `seed-instruments`, or `seed-market-history`, and leave `nivora_staging` unused (do not delete). Back up `Nivora` before sharing the hosted demo publicly, and allowlist Render's outbound IPs (`Connect -> Outbound`) in Atlas **Network Access**.
+3. **Render Backend Web Service:** Create `nivora-backend` (`rootDir: backend`, `branch: dashboard`, `autoDeploy: false`, build `npm ci && npm run build`, start `npm start`, health check `/health/ready`, `1` instance), and set both `FRONTEND_URL` and `DASHBOARD_URL` to `https://nivora-demo.vercel.app` (no `/dashboard` path), plus the remaining runtime variables from [ENVIRONMENT_MATRIX.md](./ENVIRONMENT_MATRIX.md) (`TRUST_PROXY=false` initially, `COOKIE_SAME_SITE=lax`, `COOKIE_SECURE=true`, `COOKIE_DOMAIN` unset). If the Render hostname differs from `https://nivora-backend.onrender.com`, update the 4 destinations in root `vercel.json`.
+4. **Single Vercel Project (Repo Root `.`):** Import `Atharvharde01/Nivora` once with Root Directory `.`, Framework Preset `Other`, and Production Branch kept on **`main`** (deploy `dashboard` for the demo/preview, or promote to `main` when ready). Root `vercel.json` runs `scripts/build-vercel.mjs` and outputs unified `dist/`.
+5. **GitHub Environment `staging` (Optional Automation):** Restrict deployment branch to `dashboard`, add `RENDER_STAGING_DEPLOY_HOOK_URL` under Secrets, and configure environment URL variables if invoking `staging-deploy.yml`.
 
 ---
 
@@ -28,12 +28,12 @@
 
 After automated smoke tests pass, perform these manual checks in Chrome and Safari against the staging URLs:
 1. **Reverse Proxy / IP Check:** Verify Render `x-forwarded-for` hop count and confirm `TRUST_PROXY` setting produces accurate client IPs without allowing spoofed `X-Forwarded-For` bypasses.
-2. **Cookie & CSRF Verification on Real Same-Site Custom Subdomains (CRITICAL):**
-   - Verify staging uses HTTPS custom subdomains under one registrable domain (e.g. `www.staging.<owned-domain>`, `app.staging.<owned-domain>`, `api.staging.<owned-domain>`).
-   - Complete one real Email OTP sign-in on `https://www.staging.<owned-domain>/signup` using a dedicated staging test email address.
-   - In Chrome DevTools (Application -> Cookies & Network -> `Set-Cookie`), confirm `__Host-refresh_token` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, **no `Domain`**) and `XSRF-TOKEN` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, **no `Domain`**) are scoped strictly to the API host.
-   - Verify dashboard redirect lands cleanly on `https://app.staging.<owned-domain>` without tokens in the URL, calls `GET /auth/csrf` (`Cache-Control: no-store`, `Vary: Origin`), then completes `POST /auth/refresh` with `X-CSRF-Token` header and restores the registered `displayName`.
-   - Reload the dashboard directly on `/holdings` and `/orders`, and test full browser restart while the session is valid (verifies Vercel SPA fallback + `GET /auth/csrf` -> `POST /auth/refresh` recovery).
-   - Confirm `localStorage` and `sessionStorage` contain zero access tokens, refresh tokens, or CSRF tokens, and `document.cookie` on the dashboard origin does not expose API cookies.
+2. **Single-Origin Proxy, Cookie & CSRF Verification (CRITICAL — Test with Third-Party Cookies Blocked):**
+   - Open Chrome with **third-party cookies blocked** and visit `https://nivora-demo.vercel.app/signup`.
+   - Complete one real Email OTP sign-in and confirm all browser requests go to `https://nivora-demo.vercel.app/auth/*` and `/api/*` (zero requests to `*.onrender.com`).
+   - In Chrome DevTools (Application -> Cookies & Network -> `Set-Cookie`), confirm Vercel preserved **both** `Set-Cookie` headers on `POST /auth/otp/verify` and `POST /auth/refresh`: `__Host-refresh_token` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, **no `Domain`**) and `XSRF-TOKEN` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, **no `Domain`**) scoped to `nivora-demo.vercel.app`.
+   - Verify redirect lands cleanly on `https://nivora-demo.vercel.app/dashboard` without tokens in the URL, loads `/dashboard/static/js/*` and `/dashboard/nivora-logo.svg` with HTTP `200`, calls `GET /auth/csrf` (`Cache-Control: no-store`, `Vary: Origin`), then completes `POST /auth/refresh` with `X-CSRF-Token` and restores the registered `displayName`.
+   - Reload directly on `/dashboard/holdings`, `/dashboard/orders`, `/dashboard/markets`, and `/dashboard/apps`, and verify full browser restart while the session is valid.
+   - Confirm `localStorage` and `sessionStorage` contain zero access/refresh/CSRF tokens, `document.cookie` does not expose `HttpOnly` auth cookies, and `Public Website` navigates cleanly back to `/`.
 3. **Simulated Trading & Profile Check:** Place one simulated BUY order on the staging test account, confirm portfolio/orders/trades update and cash balance reconciles, update display name in My Profile, and sign out via the profile dropdown.
 4. **Market Simulation Check:** Confirm prices tick every ~5 seconds and only **one** simulation scheduler is active.

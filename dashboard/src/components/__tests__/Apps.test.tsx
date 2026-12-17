@@ -213,4 +213,47 @@ describe("Dashboard /apps Platform Overview", () => {
     expect(screen.queryByText("Market Simulation Engine")).not.toBeInTheDocument();
     expect(screen.queryByText("NIVORA Platform")).not.toBeInTheDocument();
   });
+
+  test("renders lazy /dashboard/apps route and prefixes internal navigation links when mounted with basename=/dashboard", async () => {
+    mockAuthenticatedShellApis();
+    jest.spyOn(AuthApi, "refresh").mockResolvedValue({
+      success: true,
+      accessToken: "basename-jwt",
+      user: {
+        id: "user-1",
+        email: "trader@nivora.in",
+        displayName: "Atharv Harde",
+        status: "ACTIVE",
+      },
+      session: {
+        id: "sess-1",
+        status: "ACTIVE",
+        idleExpiresAt: "2026-11-26T00:00:00.000Z",
+        absoluteExpiresAt: "2026-12-19T00:00:00.000Z",
+      },
+    });
+
+    render(
+      <MemoryRouter basename="/dashboard" initialEntries={["/dashboard/apps"]}>
+        <Home />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("apps-services-grid")).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole("link", { name: /^Orders$/i })).toHaveAttribute(
+      "href",
+      "/dashboard/orders"
+    );
+    expect(screen.getByRole("link", { name: /^Holdings$/i })).toHaveAttribute(
+      "href",
+      "/dashboard/holdings"
+    );
+    expect(screen.getByRole("link", { name: "Public Website" })).toHaveAttribute(
+      "href",
+      frontendURL
+    );
+  });
 });

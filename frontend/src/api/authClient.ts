@@ -15,12 +15,38 @@ export const DEFAULT_RESEND_COOLDOWN_SECONDS = 60;
 export const TERMS_VERSION = "1.0";
 export const PRIVACY_VERSION = "1.0";
 
+export function resolveFrontendApiBaseUrl(
+  rawEnvUrl: string | undefined,
+  nodeEnv: string | undefined
+): string {
+  if (rawEnvUrl && rawEnvUrl.trim().length > 0) {
+    return rawEnvUrl.trim().replace(/\/+$/, "");
+  }
+  return nodeEnv === "production" ? "" : DEFAULT_API_URL;
+}
+
+export function resolveDashboardUrl(
+  rawEnvUrl: string | undefined,
+  nodeEnv: string | undefined
+): string {
+  if (rawEnvUrl && rawEnvUrl.trim().length > 0) {
+    const normalized = rawEnvUrl.trim().replace(/\/+$/, "");
+    return normalized || "/dashboard";
+  }
+  return nodeEnv === "production" ? "/dashboard" : DEFAULT_DASHBOARD_URL;
+}
+
+// Inline literal check lets CRA/Terser dead-code-eliminate localhost fallbacks in production builds.
 export const apiBaseURL = process.env.REACT_APP_API_URL
   ? process.env.REACT_APP_API_URL.trim().replace(/\/+$/, "")
+  : process.env.NODE_ENV === "production"
+  ? ""
   : DEFAULT_API_URL;
 
 export const dashboardURL = process.env.REACT_APP_DASHBOARD_URL
-  ? process.env.REACT_APP_DASHBOARD_URL.trim().replace(/\/+$/, "")
+  ? process.env.REACT_APP_DASHBOARD_URL.trim().replace(/\/+$/, "") || "/dashboard"
+  : process.env.NODE_ENV === "production"
+  ? "/dashboard"
   : DEFAULT_DASHBOARD_URL;
 
 export const authHttpClient: AxiosInstance = axios.create({
