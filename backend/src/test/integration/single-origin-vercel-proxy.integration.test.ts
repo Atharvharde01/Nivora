@@ -30,7 +30,8 @@ import {
 
 const REPO_ROOT = path.resolve(process.cwd(), "..");
 const ROOT_VERCEL_JSON_PATH = path.join(REPO_ROOT, "vercel.json");
-const DIST_DIR = path.join(REPO_ROOT, "dist");
+const FRONTEND_BUILD_DIR = path.join(REPO_ROOT, "frontend", "build");
+const DASHBOARD_BUILD_DIR = path.join(REPO_ROOT, "dashboard", "build");
 
 const SINGLE_ORIGIN = "https://nivora-demo.vercel.app";
 const RENDER_BACKEND_ORIGIN = "https://nivora-3it1.onrender.com";
@@ -54,20 +55,36 @@ interface VercelHeaderRule {
   headers: Array<{ key: string; value: string }>;
 }
 
+interface ServiceDestination {
+  type?: "service";
+  service: string;
+  path?: string;
+}
+
 interface VercelRewriteRule {
   source: string;
-  destination: string;
+  destination: string | ServiceDestination;
+}
+
+interface VercelServiceConfig {
+  root: string;
+  framework?: string;
+  installCommand?: string;
+  buildCommand?: string;
+  outputDirectory?: string;
+  bindings?: unknown[];
+  headers?: VercelHeaderRule[];
+  rewrites?: Array<{ source: string; destination: string }>;
 }
 
 interface RootVercelConfig {
-  framework: string | null;
-  installCommand: string;
-  buildCommand: string;
-  outputDirectory: string;
+  services: Record<string, VercelServiceConfig>;
+  experimentalServices?: unknown;
   cleanUrls: boolean;
   trailingSlash: boolean;
   headers: VercelHeaderRule[];
   rewrites: VercelRewriteRule[];
+  [key: string]: unknown;
 }
 
 function getSetCookieHeaders(res: Response): string[] {
@@ -103,22 +120,40 @@ function matchVercelHeaderSource(source: string, pathname: string): boolean {
   return pathname === source;
 }
 
+function interpolatePathParam(template: string, rest: string): string {
+  return template.replace("/:path*", rest ? `/${rest}` : "");
+}
+
 function matchVercelRewrite(
   rule: VercelRewriteRule,
   pathname: string
-): string | null {
+): { destination: string | ServiceDestination; rest: string } | null {
   if (rule.source === "/(.*)") {
-    return rule.destination;
+    return { destination: rule.destination, rest: pathname.replace(/^\/+/, "") };
   }
   if (rule.source.endsWith("/:path*")) {
     const base = rule.source.slice(0, -"/:path*".length);
     if (pathname === base || pathname.startsWith(`${base}/`)) {
       const rest = pathname === base ? "" : pathname.slice(base.length + 1);
-      return rule.destination.replace("/:path*", rest ? `/${rest}` : "");
+      if (typeof rule.destination === "string") {
+        return {
+          destination: interpolatePathParam(rule.destination, rest),
+          rest,
+        };
+      }
+      return {
+        destination: {
+          ...rule.destination,
+          ...(rule.destination.path
+            ? { path: interpolatePathParam(rule.destination.path, rest) || "/" }
+            : {}),
+        },
+        rest,
+      };
     }
     return null;
   }
-  return pathname === rule.source ? rule.destination : null;
+  return pathname === rule.source ? { destination: rule.destination, rest: "" } : null;
 }
 
 function contentTypeForFile(filePath: string): string {
@@ -235,17 +270,18 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
     const backendPort = (backendServer.address() as { port: number }).port;
     backendBaseUrl = `http://127.0.0.1:${backendPort}`;
 
-    // Local HTTP reverse-proxy simulator implementing root vercel.json semantics:
-    // 1) Serve matching static file inside dist/ before evaluating rewrites.
-    // 2) Evaluate ordered rewrites (external -> backendBaseUrl, internal -> dist/).
-    // 3) Preserve multiple Set-Cookie headers via getSetCookie() and apply vercel.json headers.
+    // Local HTTP reverse-proxy simulator implementing Vercel Services semantics from root vercel.json:
+    // 1) Evaluate ordered top-level rewrites (external URL -> backendBaseUrl, { service } -> service build dir).
+    // 2) Inside a target service, use `destination.path ?? pathname`, check its static outputDirectory first,
+    //    then apply service-scoped `rewrites` (e.g. `/(.*) -> /index.html`) and `headers`.
+    // 3) Preserve multiple Set-Cookie headers via getSetCookie() and apply top-level `headers`.
     proxyServer = http.createServer(async (req, res) => {
       try {
         const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
         const pathname = parsedUrl.pathname;
 
-        const applyConfiguredHeaders = (targetPath: string) => {
-          for (const rule of vercelConfig.headers) {
+        const applyHeaders = (rules: VercelHeaderRule[] | undefined, targetPath: string) => {
+          for (const rule of rules || []) {
             if (matchVercelHeaderSource(rule.source, targetPath)) {
               for (const h of rule.headers) {
                 res.setHeader(h.key, h.value);
@@ -254,36 +290,24 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
           }
         };
 
-        // Phase 1: static filesystem check in dist/ (files only, matching Vercel)
-        if (fs.existsSync(DIST_DIR) && pathname !== "/") {
-          const candidate = path.resolve(DIST_DIR, pathname.replace(/^\/+/, ""));
-          if (
-            candidate.startsWith(DIST_DIR + path.sep) &&
-            fs.existsSync(candidate) &&
-            fs.statSync(candidate).isFile()
-          ) {
-            applyConfiguredHeaders(pathname);
-            res.statusCode = 200;
-            res.setHeader("Content-Type", contentTypeForFile(candidate));
-            res.end(fs.readFileSync(candidate));
-            return;
-          }
-        }
-
-        // Phase 2: ordered rewrites from root vercel.json
-        let matchedDest: string | null = null;
+        let matched: { destination: string | ServiceDestination; rest: string } | null = null;
         for (const rule of vercelConfig.rewrites) {
-          matchedDest = matchVercelRewrite(rule, pathname);
-          if (matchedDest !== null) break;
+          matched = matchVercelRewrite(rule, pathname);
+          if (matched !== null) break;
         }
 
-        if (!matchedDest) {
+        if (!matched) {
           res.statusCode = 404;
           res.end("Not Found");
           return;
         }
 
-        if (matchedDest.startsWith("https://") || matchedDest.startsWith("http://")) {
+        const matchedDest = matched.destination;
+
+        if (
+          typeof matchedDest === "string" &&
+          (matchedDest.startsWith("https://") || matchedDest.startsWith("http://"))
+        ) {
           assert.ok(
             matchedDest.startsWith(RENDER_BACKEND_ORIGIN),
             `Unexpected external rewrite destination: ${matchedDest}`
@@ -339,7 +363,7 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
             res.setHeader(key, value);
           });
 
-          applyConfiguredHeaders(pathname);
+          applyHeaders(vercelConfig.headers, pathname);
 
           const setCookies = getSetCookieHeaders(upstreamRes);
           if (setCookies.length > 0) {
@@ -352,28 +376,63 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
           return;
         }
 
-        // Internal SPA rewrite to dist/
-        if (!fs.existsSync(DIST_DIR)) {
-          res.statusCode = 404;
-          res.end("dist/ not built");
-          return;
-        }
-        const targetFile = path.resolve(DIST_DIR, matchedDest.replace(/^\/+/, ""));
-        if (
-          !targetFile.startsWith(DIST_DIR + path.sep) ||
-          !fs.existsSync(targetFile) ||
-          !fs.statSync(targetFile).isFile()
-        ) {
-          res.statusCode = 404;
-          res.end("Missing SPA HTML target");
+        if (typeof matchedDest === "object" && matchedDest.service) {
+          const svc = vercelConfig.services[matchedDest.service];
+          if (!svc) {
+            res.statusCode = 502;
+            res.end(`Unknown service: ${matchedDest.service}`);
+            return;
+          }
+          const svcOutputDir = path.resolve(REPO_ROOT, svc.root, svc.outputDirectory || "build");
+          if (!fs.existsSync(svcOutputDir)) {
+            res.statusCode = 404;
+            res.end(`${matchedDest.service} build not found`);
+            return;
+          }
+
+          const lookupPath = matchedDest.path || pathname;
+          const tryStatic = (relPath: string): string | null => {
+            const normalized = relPath === "/" ? "index.html" : relPath.replace(/^\/+/, "");
+            const candidate = path.resolve(svcOutputDir, normalized);
+            if (
+              candidate.startsWith(svcOutputDir + path.sep) &&
+              fs.existsSync(candidate) &&
+              fs.statSync(candidate).isFile()
+            ) {
+              return candidate;
+            }
+            return null;
+          };
+
+          let resolvedFile = tryStatic(lookupPath);
+          let resolvedServicePath = lookupPath;
+          if (!resolvedFile) {
+            for (const svcRule of svc.rewrites || []) {
+              const svcMatch = matchVercelRewrite(svcRule, lookupPath);
+              if (svcMatch && typeof svcMatch.destination === "string") {
+                resolvedServicePath = svcMatch.destination;
+                resolvedFile = tryStatic(svcMatch.destination);
+                break;
+              }
+            }
+          }
+
+          if (!resolvedFile) {
+            res.statusCode = 404;
+            res.end("Not Found");
+            return;
+          }
+
+          applyHeaders(vercelConfig.headers, pathname);
+          applyHeaders(svc.headers, resolvedServicePath);
+          res.statusCode = 200;
+          res.setHeader("Content-Type", contentTypeForFile(resolvedFile));
+          res.end(fs.readFileSync(resolvedFile));
           return;
         }
 
-        applyConfiguredHeaders(pathname);
-        applyConfiguredHeaders(matchedDest);
-        res.statusCode = 200;
-        res.setHeader("Content-Type", contentTypeForFile(targetFile));
-        res.end(fs.readFileSync(targetFile));
+        res.statusCode = 404;
+        res.end("Not Found");
       } catch (err) {
         res.statusCode = 502;
         res.end(err instanceof Error ? err.message : "Proxy error");
@@ -400,18 +459,52 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
     await teardownIntegrationTestDb();
   });
 
-  it("validates root vercel.json unified build settings, rewrite precedence, and security/cache headers", () => {
+  it("validates root vercel.json Vercel Services schema, rewrite precedence, and security/cache headers", () => {
     assert.ok(fs.existsSync(ROOT_VERCEL_JSON_PATH), "Missing root vercel.json");
-    assert.equal(vercelConfig.framework, null);
+    assert.equal(vercelConfig.experimentalServices, undefined);
+    for (const forbiddenTopLevel of [
+      "framework",
+      "installCommand",
+      "buildCommand",
+      "devCommand",
+      "ignoreCommand",
+      "outputDirectory",
+      "functions",
+    ]) {
+      assert.equal(
+        vercelConfig[forbiddenTopLevel],
+        undefined,
+        `Top-level '${forbiddenTopLevel}' must not be set in Services mode`
+      );
+    }
+
+    assert.deepEqual(Object.keys(vercelConfig.services).sort(), [
+      "dashboard",
+      "frontend",
+    ]);
+    assert.equal(vercelConfig.services.frontend.root, "frontend");
+    assert.equal(vercelConfig.services.frontend.framework, "create-react-app");
+    assert.equal(vercelConfig.services.frontend.installCommand, "npm ci");
+    assert.equal(vercelConfig.services.frontend.buildCommand, "npm run build");
+    assert.equal(vercelConfig.services.frontend.outputDirectory, "build");
+    assert.equal(vercelConfig.services.frontend.bindings, undefined);
+    assert.deepEqual(vercelConfig.services.frontend.rewrites, [
+      { source: "/(.*)", destination: "/index.html" },
+    ]);
+
+    assert.equal(vercelConfig.services.dashboard.root, "dashboard");
+    assert.equal(vercelConfig.services.dashboard.framework, "create-react-app");
+    assert.equal(vercelConfig.services.dashboard.installCommand, "npm ci");
     assert.equal(
-      vercelConfig.installCommand,
-      "node scripts/build-vercel.mjs --install-only"
+      vercelConfig.services.dashboard.buildCommand,
+      "PUBLIC_URL=/dashboard npm run build"
     );
-    assert.equal(
-      vercelConfig.buildCommand,
-      "node scripts/build-vercel.mjs --skip-install"
-    );
-    assert.equal(vercelConfig.outputDirectory, "dist");
+    assert.equal(vercelConfig.services.dashboard.outputDirectory, "build");
+    assert.equal(vercelConfig.services.dashboard.bindings, undefined);
+    assert.deepEqual(vercelConfig.services.dashboard.rewrites, [
+      { source: "/(.*)", destination: "/index.html" },
+    ]);
+
     assert.equal(vercelConfig.cleanUrls, false);
     assert.equal(vercelConfig.trailingSlash, false);
 
@@ -434,17 +527,21 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
       },
       {
         source: "/dashboard",
-        destination: "/dashboard/index.html",
+        destination: { service: "dashboard", path: "/" },
       },
       {
         source: "/dashboard/:path*",
-        destination: "/dashboard/index.html",
+        destination: { service: "dashboard", path: "/:path*" },
       },
       {
         source: "/(.*)",
-        destination: "/index.html",
+        destination: { service: "frontend" },
       },
     ]);
+
+    assert.equal(fs.existsSync(path.join(REPO_ROOT, "scripts", "build-vercel.mjs")), false);
+    assert.equal(fs.existsSync(path.join(REPO_ROOT, "frontend", "vercel.json")), false);
+    assert.equal(fs.existsSync(path.join(REPO_ROOT, "dashboard", "vercel.json")), false);
 
     const findHeader = (source: string, key: string): string | undefined =>
       vercelConfig.headers
@@ -845,11 +942,11 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
     assert.equal(postLogoutCsrf.status, 401);
   });
 
-  it("serves unified dist/ SPA routes, static assets under /dashboard/, and contains zero forbidden URLs or secrets when dist/ exists", async () => {
-    const feIndexPath = path.join(DIST_DIR, "index.html");
-    const dbIndexPath = path.join(DIST_DIR, "dashboard", "index.html");
+  it("serves independent frontend/build and dashboard/build SPA routes, assets under /dashboard/, and contains zero forbidden URLs or secrets when built", async () => {
+    const feIndexPath = path.join(FRONTEND_BUILD_DIR, "index.html");
+    const dbIndexPath = path.join(DASHBOARD_BUILD_DIR, "index.html");
     if (!fs.existsSync(feIndexPath) || !fs.existsSync(dbIndexPath)) {
-      return; // Skipped when CI executes backend job prior to unified Vercel build
+      return; // Skipped when CI executes backend job prior to frontend/dashboard builds
     }
 
     const expectedFeHtml = fs.readFileSync(feIndexPath, "utf8");
@@ -890,8 +987,8 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
 
     const feScript = expectedFeHtml.match(/<script[^>]+src="([^"]*\/static\/js\/main\.[^"]+\.js)"/i)?.[1];
     const dbScript = expectedDbHtml.match(/<script[^>]+src="([^"]*\/dashboard\/static\/js\/main\.[^"]+\.js)"/i)?.[1];
-    assert.ok(feScript, "Missing frontend main JS script tag in dist/index.html");
-    assert.ok(dbScript, "Missing dashboard main JS script tag in dist/dashboard/index.html");
+    assert.ok(feScript, "Missing frontend main JS script tag in frontend/build/index.html");
+    assert.ok(dbScript, "Missing dashboard main JS script tag in dashboard/build/index.html");
 
     for (const assetPath of [feScript, dbScript]) {
       const res = await fetch(`${proxyBaseUrl}${assetPath}`);
@@ -908,17 +1005,19 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
     assert.equal(logoRes.status, 200);
     assert.match(logoRes.headers.get("content-type") || "", /image\/svg\+xml/i);
 
-    // Scan every compiled text artifact (excluding source maps) for forbidden URLs/secrets
-    for (const file of listFilesRecursive(DIST_DIR)) {
-      if (!/\.(js|html|css|json)$/i.test(file) || file.endsWith(".map")) {
-        continue;
-      }
-      const content = fs.readFileSync(file, "utf8");
-      for (const { name, re } of FORBIDDEN_DIST_PATTERNS) {
-        assert.ok(
-          !re.test(content),
-          `Forbidden ${name} detected in ${path.relative(REPO_ROOT, file)}`
-        );
+    // Scan every compiled text artifact (excluding source maps) in both builds for forbidden URLs/secrets
+    for (const buildDir of [FRONTEND_BUILD_DIR, DASHBOARD_BUILD_DIR]) {
+      for (const file of listFilesRecursive(buildDir)) {
+        if (!/\.(js|html|css|json)$/i.test(file) || file.endsWith(".map")) {
+          continue;
+        }
+        const content = fs.readFileSync(file, "utf8");
+        for (const { name, re } of FORBIDDEN_DIST_PATTERNS) {
+          assert.ok(
+            !re.test(content),
+            `Forbidden ${name} detected in ${path.relative(REPO_ROOT, file)}`
+          );
+        }
       }
     }
   });

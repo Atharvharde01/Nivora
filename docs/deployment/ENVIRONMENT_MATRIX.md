@@ -51,8 +51,8 @@ Every variable below is verified directly against source code (`backend/src/conf
 | Variable | Secret? | Local Value | Vercel Preview (Staging) | Vercel Production |
 |---|---|---|---|---|
 | `PORT` | No | `3000` | *(not used by Vercel)* | *(not used by Vercel)* |
-| `REACT_APP_API_URL` | No (Public) | `http://localhost:5000` | `/` *(injected by `scripts/build-vercel.mjs`)* | `/` *(or custom API origin)* |
-| `REACT_APP_DASHBOARD_URL` | No (Public) | `http://localhost:3001` | `/dashboard` *(injected by `scripts/build-vercel.mjs`)* | `/dashboard` *(or custom dashboard origin)* |
+| `REACT_APP_API_URL` | No (Public) | `http://localhost:5000` | *(leave unset — defaults to same-origin `""`)* | *(unset or custom API origin)* |
+| `REACT_APP_DASHBOARD_URL` | No (Public) | `http://localhost:3001` | *(leave unset — defaults to `"/dashboard"`)* | *(unset or custom dashboard origin)* |
 
 ---
 
@@ -61,8 +61,8 @@ Every variable below is verified directly against source code (`backend/src/conf
 | Variable | Secret? | Local Value | Single-Origin Vercel | Future Split Production |
 |---|---|---|---|---|
 | `PORT` | No | `3001` | *(not used by Vercel)* | *(not used by Vercel)* |
-| `PUBLIC_URL` | No (Public) | *(unset)* | `/dashboard` *(injected by `scripts/build-vercel.mjs`)* | `/dashboard` *(or unset if root)* |
-| `REACT_APP_API_URL` | No (Public) | `http://localhost:5000` | `/` *(injected by `scripts/build-vercel.mjs`)* | `/` *(or custom API origin)* |
-| `REACT_APP_FRONTEND_URL` | No (Public) | `http://localhost:3000` | `/` *(injected by `scripts/build-vercel.mjs`)* | `/` *(or custom frontend origin)* |
+| `PUBLIC_URL` | No (Public) | *(unset)* | `/dashboard` *(set in `services.dashboard.buildCommand`)* | `/dashboard` *(or unset if root)* |
+| `REACT_APP_API_URL` | No (Public) | `http://localhost:5000` | *(leave unset — defaults to same-origin `""`)* | *(unset or custom API origin)* |
+| `REACT_APP_FRONTEND_URL` | No (Public) | `http://localhost:3000` | *(leave unset — defaults to `"/"`)* | *(unset or custom frontend origin)* |
 
 > **Security Rule:** Never store `MONGO_URL`, `JWT_ACCESS_SECRET`, `OTP_HMAC_SECRET`, `BREVO_API_KEY`, or deploy hook URLs in `REACT_APP_*` or `VITE_*` variables — React embeds them verbatim into client JavaScript bundles.

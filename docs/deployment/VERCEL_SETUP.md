@@ -1,77 +1,62 @@
-# NIVORA — Vercel Single-Origin Deployment Setup
+# NIVORA — Vercel Services Deployment Setup (Beta)
 
-NIVORA deploys **one unified Vercel project** from the GitHub repository (`https://github.com/Atharvharde01/Nivora`) using the repository root (`.`), root [`vercel.json`](../../vercel.json), and [`scripts/build-vercel.mjs`](../../scripts/build-vercel.mjs).
+NIVORA deploys **one Vercel project** (`nivora-demo`) from `Atharvharde01/Nivora` using **Vercel Services** (currently in Beta on all plans) defined in root [`vercel.json`](../../vercel.json).
 
-Both React apps share one Vercel origin (no custom domain purchase required for the hosted demo, e.g. `https://nivora-demo.vercel.app`), while API requests are reverse-proxied internally to the Render backend (`https://nivora-3it1.onrender.com`):
+Two Create React App services build independently and deploy together under one origin (no custom domain required for the hosted demo, e.g. `https://nivora-demo.vercel.app`), while API requests are forwarded to the external Render backend (`https://nivora-3it1.onrender.com`):
 
-- **Public Frontend (`frontend/`):** `/` -> `dist/index.html`, `dist/static/*`
-- **Trading Dashboard (`dashboard/`):** `/dashboard` -> `dist/dashboard/index.html`, `dist/dashboard/static/*`
-- **Backend API (Render proxy):** `/auth/*`, `/api/*`, `/health`, `/health/*` -> `https://nivora-3it1.onrender.com/...`
+| Service / Target | Hosting | Root | Build Command | Output | Public Route |
+|---|---|---|---|---|---|
+| `frontend` | Vercel Service | `frontend` | `npm run build` | `build` | `/` (`/(.*)`) |
+| `dashboard` | Vercel Service | `dashboard` | `PUBLIC_URL=/dashboard npm run build` | `build` | `/dashboard`, `/dashboard/*` |
+| Backend API | Render (external) | `backend` | *(on Render)* | *(on Render)* | `/auth/*`, `/api/*`, `/health`, `/health/*` |
+
+*(No combined `dist/` build script is used. `scripts/build-vercel.mjs`, `frontend/vercel.json`, and `dashboard/vercel.json` were removed so root `vercel.json` is the single source of truth.)*
 
 ---
 
-## 1. Vercel Project Settings (Single Project)
+## 1. Vercel Project Settings
 
-| Setting | Verified Value |
+| Setting | Required Value |
 |---|---|
 | **Git Repository** | `Atharvharde01/Nivora` |
-| **Project Name** | `nivora-demo` *(or another available `*.vercel.app` name)* |
-| **Root Directory** | `.` *(repository root — do NOT set to `frontend` or `dashboard`)* |
-| **Framework Preset** | `Other` (`"framework": null` in root `vercel.json`) |
+| **Project Name** | `nivora-demo` |
+| **Production Branch** | `main` |
+| **Root Directory** | `.` *(repository root)* |
+| **Framework Preset** | **`Services`** *(Settings -> Build & Deployment -> Framework Preset -> Services)* |
 | **Node.js Version** | `22.x` |
-| **Install Command** | `node scripts/build-vercel.mjs --install-only` |
-| **Build Command** | `node scripts/build-vercel.mjs --skip-install` |
-| **Output Directory** | `dist` |
-| **Production Branch** | `main` *(preview/staging builds run from `dashboard`)* |
+| **Install / Build / Output Overrides** | Leave **empty** in Vercel UI *(defined per service inside root `vercel.json`)* |
 
-> **Match Your Render Hostname:** Vercel declarative `rewrites` cannot interpolate environment variables. If your Render service hostname differs from `https://nivora-3it1.onrender.com`, update the 4 external rewrite `destination` URLs in root `vercel.json` before deploying.
+> **Beta note:** Vercel Services is in Beta on all plans. Ensure the **Framework Preset** is explicitly set to **Services** and your Vercel account has Services enabled.
 
 ---
 
-## 2. How `scripts/build-vercel.mjs` Assembles `dist/`
+## 2. Routing & Path Stripping (Root `vercel.json`)
 
-1. Installs `frontend/` and `dashboard/` dependencies with `npm ci` (`--install-only`).
-2. Builds `frontend/` with `CI=true`, `NODE_ENV=production`, `PUBLIC_URL=""`, `REACT_APP_API_URL="/"`, and `REACT_APP_DASHBOARD_URL="/dashboard"`.
-3. Builds `dashboard/` with `CI=true`, `NODE_ENV=production`, `PUBLIC_URL="/dashboard"`, `REACT_APP_API_URL="/"`, and `REACT_APP_FRONTEND_URL="/"` (`dashboard/src/index.tsx` derives React Router `basename` from `PUBLIC_URL`, and `ProtectedRoute.tsx`/`TopBar.tsx` scope `nivora-logo.svg` via `PUBLIC_URL`).
-4. Copies `frontend/build` into `dist/` and `dashboard/build` into `dist/dashboard/`.
-5. Fails closed if `dist/index.html`, `dist/dashboard/index.html` (`/dashboard/static/js/main.*` and `/dashboard/nivora-logo.svg`), main JS bundles, or any compiled `.js`/`.html`/`.css`/`.json` (excluding `.map`) contains `localhost:`, `127.0.0.1:`, `*.onrender.com`, `mongodb+srv://`, `xkeysib-`, or backend secret env-var names.
-
----
-
-## 3. Rewrites, Routing & Headers (Root `vercel.json`)
-
-Vercel checks static files in `dist/` before evaluating `rewrites`, so `/static/*`, `/dashboard/static/*`, and `/dashboard/nivora-logo.svg` are served directly with `cleanUrls: false` and `trailingSlash: false`:
+Top-level `rewrites` are evaluated in strict order (routing into a service is final):
 
 1. `/auth/:path*` -> `https://nivora-3it1.onrender.com/auth/:path*`
 2. `/api/:path*` -> `https://nivora-3it1.onrender.com/api/:path*`
 3. `/health` -> `https://nivora-3it1.onrender.com/health`
 4. `/health/:path*` -> `https://nivora-3it1.onrender.com/health/:path*`
-5. `/dashboard` -> `/dashboard/index.html`
-6. `/dashboard/:path*` -> `/dashboard/index.html`
-7. `/(.*)` -> `/index.html`
+5. `/dashboard` -> `{ "service": "dashboard", "path": "/" }`
+6. `/dashboard/:path*` -> `{ "service": "dashboard", "path": "/:path*" }`
+7. `/(.*)` -> `{ "service": "frontend" }`
 
-Headers configured in root `vercel.json`:
-- **Global security headers (`/(.*)`):** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`.
-- **No-store API/auth responses:** `/auth/(.*)` and `/api/(.*)` send `Cache-Control: no-store, no-cache, must-revalidate, private`.
-- **Asset caching:** `immutable` 1-year caching on `/static/(.*)` and `/dashboard/static/(.*)`; `no-cache, no-store, must-revalidate` on `/index.html` and `/dashboard/index.html`.
+Why `dashboard` uses `destination.path`: Vercel Services forwards the original request path by default, while Create React App emits assets under `dashboard/build/static/` (not `dashboard/build/dashboard/static/`) when `PUBLIC_URL=/dashboard`. Mapping `destination.path` to `/:path*` selects `dashboard/build/static/...` for `/dashboard/static/...` and lets `dashboard`'s service-scoped `/(.*) -> /index.html` serve the SPA shell on deep links and refreshes (`/dashboard/markets`, `/orders`, `/trades`, `/holdings`, `/positions`, `/funds`, `/apps`), while the browser URL remains `/dashboard/...` for React Router's `basename="/dashboard"`.
 
 ---
 
-## 4. Environment Variables in Vercel
+## 3. Environment Variables & Service Bindings
 
-No Vercel `REACT_APP_*` environment variables are required for the single-origin proxy build because `scripts/build-vercel.mjs` explicitly injects `REACT_APP_API_URL="/"`, `REACT_APP_DASHBOARD_URL="/dashboard"`, and `REACT_APP_FRONTEND_URL="/"` (overriding any local `.env` files).
-
-> **Zero Secrets Rule:** Never add MongoDB URIs, JWT secrets, OTP secrets, CSRF secrets, or Brevo API keys to Vercel `REACT_APP_*` variables.
+- **Environment variables in Vercel:** Leave `REACT_APP_API_URL`, `REACT_APP_DASHBOARD_URL`, and `REACT_APP_FRONTEND_URL` **unset** in Vercel (environment variables are shared across services). In production builds, `frontend/src/api/authClient.ts` defaults to `apiBaseURL=""` and `dashboardURL="/dashboard"`, and `dashboard/src/api/client.ts` defaults to `baseURL=""` and `frontendURL="/"`. `PUBLIC_URL=/dashboard` is scoped to `dashboard` via `services.dashboard.buildCommand`.
+- **Service bindings:** None. `frontend` and `dashboard` are static client-side SPAs that navigate in the browser, and the backend runs externally on Render.
+- **Zero Secrets Rule:** Never store `MONGO_URL`, `JWT_ACCESS_SECRET`, `OTP_HMAC_SECRET`, `CSRF_SECRET`, or `BREVO_API_KEY` in Vercel `REACT_APP_*` variables.
 
 ---
 
-## 5. Single-Origin Authentication Cookie & CSRF Architecture
+## 4. Same-Origin Cookies, CSRF & Post-Deploy Check
 
-Because the browser communicates exclusively with the Vercel origin (`https://nivora-demo.vercel.app`), API requests are **same-origin** and never rely on third-party cookies:
-
-- **Host-only Refresh Cookie (`__Host-refresh_token` in production, `refresh_token` in local dev):** `HttpOnly=true`, `Secure=true`, `SameSite=Lax`, `Path=/`, **no `Domain` attribute** (`COOKIE_DOMAIN` is rejected at startup).
-- **Host-only Session-Bound HMAC CSRF (`XSRF-TOKEN` + `GET /auth/csrf`):** Signed `<32-hex-salt>.<64-hex-hmac>` bound to `sessionId`, verified in constant time. On dashboard load/reload, `dashboard/src/api/client.ts` calls `GET /auth/csrf` (same-origin `Referer` accepted under `strict-origin-when-cross-origin`, `Cache-Control: no-store`, `Vary: Origin`), stores the token only in React memory, and sends `X-CSRF-Token` on `POST /auth/refresh` and `POST /auth/logout`.
-- **Backend Origins:** Set **both** `FRONTEND_URL` and `DASHBOARD_URL` on Render to the exact Vercel origin (e.g. `https://nivora-demo.vercel.app`, **never** with `/dashboard`). `backend/src/config/env.ts` deduplicates them into a single `allowedOrigins` entry.
-- **Post-Deploy Proxy Check:** Immediately after first deploy, verify in Chrome DevTools (with third-party cookies blocked) that Vercel preserves both `Set-Cookie` headers (`__Host-refresh_token` and `XSRF-TOKEN`) and forwards `Origin`/`Referer` accurately. If Vercel ever drops/merges a `Set-Cookie` header or strips `Origin`/`Referer`, replace the rewrite with a Vercel Edge/Serverless proxy using `response.headers.getSetCookie()` — **never** weaken to `SameSite=None`.
-
-> **Legacy Templates:** `frontend/vercel.json` and `dashboard/vercel.json` remain in the repository for optional split-project deployments using same-site HTTPS custom subdomains (`www.`, `app.`, `api.<owned-domain>`).
+Because both SPAs call `/auth/*` and `/api/*` on the same Vercel origin:
+- `__Host-refresh_token` and `XSRF-TOKEN` remain `HttpOnly=true`, `Secure=true`, `SameSite=Lax`, `Path=/`, **no `Domain`**.
+- Set **both** `FRONTEND_URL` and `DASHBOARD_URL` on Render to the exact Vercel origin (e.g. `https://nivora-demo.vercel.app`, **no** `/dashboard` path and no trailing slash).
+- Immediately after deploying, verify in Chrome (with third-party cookies blocked) that `/dashboard/static/js/*` returns JavaScript (not HTML), `/dashboard/holdings` survives refresh, `POST /auth/otp/request` hits the Vercel origin (not `*.onrender.com`), and Vercel preserves **both** `Set-Cookie` headers plus `Origin`/`Referer`.

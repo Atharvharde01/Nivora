@@ -141,27 +141,60 @@ describe("Phase 6.5 — CI/CD Workflows, Security Gates & Deployment Config Audi
     );
   });
 
-  it("validates Vercel SPA fallback rewrites, build settings, and security headers for frontend and dashboard", () => {
-    for (const appDir of ["frontend", "dashboard"]) {
-      const cfgPath = path.join(REPO_ROOT, appDir, "vercel.json");
-      assert.ok(fs.existsSync(cfgPath), `Missing ${appDir}/vercel.json`);
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  it("validates root Vercel Services config, per-service SPA rewrites, and top-level security headers", () => {
+    const cfgPath = path.join(REPO_ROOT, "vercel.json");
+    assert.ok(fs.existsSync(cfgPath), "Missing root vercel.json");
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
 
-      assert.equal(cfg.installCommand, "npm ci");
-      assert.equal(cfg.buildCommand, "npm run build");
-      assert.equal(cfg.outputDirectory, "build");
-      assert.ok(
-        Array.isArray(cfg.rewrites) &&
-          cfg.rewrites.some((r: any) => r.source === "/(.*)" && r.destination === "/index.html"),
-        `${appDir}/vercel.json must configure SPA fallback rewrite to /index.html`
+    assert.equal(cfg.experimentalServices, undefined, "Must use services, not deprecated experimentalServices");
+    for (const forbiddenTopLevel of [
+      "framework",
+      "installCommand",
+      "buildCommand",
+      "devCommand",
+      "ignoreCommand",
+      "outputDirectory",
+      "functions",
+    ]) {
+      assert.equal(
+        cfg[forbiddenTopLevel],
+        undefined,
+        `Top-level '${forbiddenTopLevel}' is invalid in Vercel Services mode`
       );
-
-      const globalHeaders = (cfg.headers || []).find((h: any) => h.source === "/(.*)")?.headers || [];
-      const headerKeys = new Set(globalHeaders.map((h: any) => h.key));
-      assert.ok(headerKeys.has("X-Content-Type-Options"));
-      assert.ok(headerKeys.has("X-Frame-Options"));
-      assert.ok(headerKeys.has("Referrer-Policy"));
     }
+
+    for (const [svcName, expectedBuild] of [
+      ["frontend", "npm run build"],
+      ["dashboard", "PUBLIC_URL=/dashboard npm run build"],
+    ] as const) {
+      const svc = cfg.services?.[svcName];
+      assert.ok(svc, `Missing services.${svcName} in root vercel.json`);
+      assert.equal(svc.root, svcName);
+      assert.equal(svc.framework, "create-react-app");
+      assert.equal(svc.installCommand, "npm ci");
+      assert.equal(svc.buildCommand, expectedBuild);
+      assert.equal(svc.outputDirectory, "build");
+      assert.ok(
+        Array.isArray(svc.rewrites) &&
+          svc.rewrites.some((r: any) => r.source === "/(.*)" && r.destination === "/index.html"),
+        `services.${svcName} must configure SPA fallback rewrite to /index.html`
+      );
+      assert.ok(
+        !fs.existsSync(path.join(REPO_ROOT, svcName, "vercel.json")),
+        `Remove standalone ${svcName}/vercel.json to prevent conflict with root Vercel Services`
+      );
+    }
+
+    assert.ok(
+      !fs.existsSync(path.join(REPO_ROOT, "scripts", "build-vercel.mjs")),
+      "Obsolete scripts/build-vercel.mjs should be removed after migrating to Vercel Services"
+    );
+
+    const globalHeaders = (cfg.headers || []).find((h: any) => h.source === "/(.*)")?.headers || [];
+    const headerKeys = new Set(globalHeaders.map((h: any) => h.key));
+    assert.ok(headerKeys.has("X-Content-Type-Options"));
+    assert.ok(headerKeys.has("X-Frame-Options"));
+    assert.ok(headerKeys.has("Referrer-Policy"));
   });
 
   it("verifies all deployment runbooks and blueprint template exist without leaking live credentials", () => {

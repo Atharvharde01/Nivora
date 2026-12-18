@@ -1,9 +1,49 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
-  "installCommand": "node scripts/build-vercel.mjs --install-only",
-  "buildCommand": "node scripts/build-vercel.mjs --skip-install",
-  "outputDirectory": "dist",
+  "services": {
+    "frontend": {
+      "root": "frontend",
+      "framework": "create-react-app",
+      "installCommand": "npm ci",
+      "buildCommand": "npm run build",
+      "outputDirectory": "build",
+      "headers": [
+        {
+          "source": "/index.html",
+          "headers": [
+            { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+          ]
+        }
+      ],
+      "rewrites": [
+        {
+          "source": "/(.*)",
+          "destination": "/index.html"
+        }
+      ]
+    },
+    "dashboard": {
+      "root": "dashboard",
+      "framework": "create-react-app",
+      "installCommand": "npm ci",
+      "buildCommand": "PUBLIC_URL=/dashboard npm run build",
+      "outputDirectory": "build",
+      "headers": [
+        {
+          "source": "/index.html",
+          "headers": [
+            { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+          ]
+        }
+      ],
+      "rewrites": [
+        {
+          "source": "/(.*)",
+          "destination": "/index.html"
+        }
+      ]
+    }
+  },
   "cleanUrls": false,
   "trailingSlash": false,
   "headers": [
@@ -73,15 +113,23 @@
     },
     {
       "source": "/dashboard",
-      "destination": "/dashboard/index.html"
+      "destination": {
+        "service": "dashboard",
+        "path": "/"
+      }
     },
     {
       "source": "/dashboard/:path*",
-      "destination": "/dashboard/index.html"
+      "destination": {
+        "service": "dashboard",
+        "path": "/:path*"
+      }
     },
     {
       "source": "/(.*)",
-      "destination": "/index.html"
+      "destination": {
+        "service": "frontend"
+      }
     }
   ]
 }
