@@ -343,11 +343,6 @@ NIVORA/
 │   │   └── utils/
 │   └── package.json
 │
-├── docs/
-│   └── deployment/
-│
-├── scripts/
-│
 ├── .github/
 │
 ├── vercel.json
