@@ -150,6 +150,22 @@ export function transformEquityCandles(
   return sortAndDeduplicateCandles(result);
 }
 
+const istDailyTimestampFormatter = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+
+const istIntradayTimestampFormatter = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
 /**
  * Formats a Unix timestamp into a readable date/time string in the Asia/Kolkata timezone.
  * Used for Lightweight Charts time scale localization, tooltips, and crosshair labels.
@@ -159,24 +175,9 @@ export function formatUnixTimestampToIST(
   interval: CandleInterval
 ): string {
   const date = new Date(unixSeconds * 1000);
-
-  if (interval === "1d") {
-    return new Intl.DateTimeFormat("en-IN", {
-      timeZone: "Asia/Kolkata",
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-    }).format(date);
-  }
-
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata",
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(date);
+  return interval === "1d"
+    ? istDailyTimestampFormatter.format(date)
+    : istIntradayTimestampFormatter.format(date);
 }
 
 /**

@@ -11,6 +11,7 @@ import swaggerUi from "swagger-ui-express";
 import { noSqlSanitizer } from "./shared/validation/validation.middleware";
 import {
   requestIdMiddleware,
+  requestTimingMiddleware,
   globalApiRateLimiter,
   responseCompressionMiddleware,
   logError,
@@ -97,6 +98,9 @@ export function createApp(config: AppConfig): Express {
   // Request correlation: X-Request-Id header propagation & req.id assignment
   app.use(requestIdMiddleware);
 
+  // Lightweight structured JSON request timing logs (method, sanitized route, status, durationMs, requestId)
+  app.use(requestTimingMiddleware);
+
   // Helmet for HTTP security headers
   app.use(
     helmet({
@@ -170,6 +174,7 @@ export function createApp(config: AppConfig): Express {
   // ==========================================
   // GET /health/live - Process liveness probe
   app.get("/health/live", (_req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       status: "OK",
       uptime: process.uptime(),
@@ -180,24 +185,32 @@ export function createApp(config: AppConfig): Express {
   app.get(
     "/health/ready",
     asyncHandler(async (_req: Request, res: Response) => {
-      if (mongoose.connection.readyState !== 1) {
+      res.setHeader("Cache-Control", "no-store");
+      try {
+        if (mongoose.connection.readyState !== 1) {
+          return res.status(503).json({
+            status: "ERROR",
+            database: "disconnected",
+          });
+        }
+        const db = mongoose.connection.db;
+        if (!db) {
+          return res.status(503).json({
+            status: "ERROR",
+            database: "disconnected",
+          });
+        }
+        await db.command({ ping: 1 });
+        return res.status(200).json({
+          status: "OK",
+          database: "connected",
+        });
+      } catch {
         return res.status(503).json({
           status: "ERROR",
           database: "disconnected",
         });
       }
-      const db = mongoose.connection.db;
-      if (!db) {
-        return res.status(503).json({
-          status: "ERROR",
-          database: "disconnected",
-        });
-      }
-      await db.command({ ping: 1 });
-      return res.status(200).json({
-        status: "OK",
-        database: "connected",
-      });
     })
   );
 
@@ -205,6 +218,7 @@ export function createApp(config: AppConfig): Express {
   app.get(
     "/health",
     asyncHandler(async (_req: Request, res: Response) => {
+      res.setHeader("Cache-Control", "no-store");
       try {
         if (mongoose.connection.readyState !== 1) {
           return res.status(503).json({

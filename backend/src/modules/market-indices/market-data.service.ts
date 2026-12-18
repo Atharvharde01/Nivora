@@ -42,6 +42,30 @@ const ROLLUP_SOURCE_MULTIPLIER: Readonly<Record<CandleInterval, number>> =
     "1d": 1,
   });
 
+const INDEX_CANDLE_PROJECTION = {
+  _id: 0,
+  indexId: 1,
+  interval: 1,
+  openTime: 1,
+  closeTime: 1,
+  openValue: 1,
+  highValue: 1,
+  lowValue: 1,
+  closeValue: 1,
+} as const;
+
+const EQUITY_CANDLE_PROJECTION = {
+  _id: 0,
+  instrumentId: 1,
+  interval: 1,
+  openTime: 1,
+  closeTime: 1,
+  openPaise: 1,
+  highPaise: 1,
+  lowPaise: 1,
+  closePaise: 1,
+} as const;
+
 export type MarketDataErrorCode =
   | "INVALID_INDEX_SYMBOL"
   | "MARKET_INDEX_NOT_FOUND"
@@ -183,8 +207,14 @@ function normalizeCandleQueryOptions(options?: CandleQueryOptions): {
   return { interval, from, to, limit };
 }
 
+type MarketIndexSummaryDoc = Omit<IMarketIndex, "constituents"> & {
+  _id: Types.ObjectId;
+  constituents?: readonly IMarketIndexConstituent[];
+  constituentCount?: number;
+};
+
 function toMarketIndexSummaryView(
-  doc: IMarketIndex & { _id: Types.ObjectId }
+  doc: MarketIndexSummaryDoc
 ): MarketIndexSummaryView {
   const { changeValue, changeBps } = calculateIndexChangeMetrics(
     doc.currentValue,
@@ -201,9 +231,12 @@ function toMarketIndexSummaryView(
     previousCloseValue: doc.previousCloseValue,
     changeValue,
     changeBps,
-    constituentCount: Array.isArray(doc.constituents)
-      ? doc.constituents.length
-      : 0,
+    constituentCount:
+      typeof doc.constituentCount === "number"
+        ? doc.constituentCount
+        : Array.isArray(doc.constituents)
+        ? doc.constituents.length
+        : 0,
     methodology: doc.methodology,
     source: doc.source,
     valueUpdatedAt: doc.valueUpdatedAt,
@@ -217,15 +250,60 @@ function toMarketIndexSummaryView(
  */
 export class MarketDataService {
   /**
-   * Lists all synthetic market indices (`NIFTY50`, `SENSEX`) sorted by symbol.
+   * Lists all synthetic market indices (`NIFTY50`, `SENSEX`) sorted by symbol
+   * without transferring the full embedded constituents arrays over the wire.
    */
   public async listMarketIndices(): Promise<MarketIndexSummaryView[]> {
-    const docs = await MarketIndexModel.find({})
-      .sort({ symbol: 1 })
-      .lean<Array<IMarketIndex & { _id: Types.ObjectId }>>()
-      .exec();
+    const docs = await MarketIndexModel.aggregate<MarketIndexSummaryDoc>([
+      { $sort: { symbol: 1 } },
+      {
+        $addFields: {
+          constituentCount: { $size: { $ifNull: ["$constituents", []] } },
+        },
+      },
+      { $project: { constituents: 0, __v: 0 } },
+    ]).exec();
 
     return docs.map(toMarketIndexSummaryView);
+  }
+
+  private async getMarketIndexSummaryBySymbol(
+    rawSymbol: string
+  ): Promise<MarketIndexSummaryView> {
+    let symbol: MarketIndexSymbol;
+    try {
+      symbol = normalizeMarketIndexSymbol(rawSymbol);
+    } catch (err: unknown) {
+      throw new MarketDataServiceError(
+        "INVALID_INDEX_SYMBOL",
+        400,
+        err instanceof MarketIndexError
+          ? err.message
+          : `Unsupported market index symbol: ${String(rawSymbol)}.`
+      );
+    }
+
+    const docs = await MarketIndexModel.aggregate<MarketIndexSummaryDoc>([
+      { $match: { symbol } },
+      { $limit: 1 },
+      {
+        $addFields: {
+          constituentCount: { $size: { $ifNull: ["$constituents", []] } },
+        },
+      },
+      { $project: { constituents: 0, __v: 0 } },
+    ]).exec();
+
+    const doc = docs[0];
+    if (!doc) {
+      throw new MarketDataServiceError(
+        "MARKET_INDEX_NOT_FOUND",
+        404,
+        `Market index '${symbol}' was not found.`
+      );
+    }
+
+    return toMarketIndexSummaryView(doc);
   }
 
   /**
@@ -282,13 +360,13 @@ export class MarketDataService {
     interval: CandleInterval;
     candles: MarketIndexCandleView[];
   }> {
-    const indexDetail = await this.getMarketIndexBySymbol(rawSymbol);
+    const summary = await this.getMarketIndexSummaryBySymbol(rawSymbol);
     const { interval, from, to, limit } =
       normalizeCandleQueryOptions(queryOptions);
 
     if (interval === "1m" || interval === "1d") {
       const filter: QueryFilter<IMarketIndexCandle> = {
-        indexId: indexDetail._id,
+        indexId: summary._id,
         interval,
       };
       if (from || to) {
@@ -307,6 +385,7 @@ export class MarketDataService {
       }
 
       const docs = await MarketIndexCandleModel.find(filter)
+        .select(INDEX_CANDLE_PROJECTION)
         .sort({ openTime: -1 })
         .limit(limit)
         .lean<IMarketIndexCandle[]>()
@@ -324,7 +403,6 @@ export class MarketDataService {
         source: SIMULATED_CANDLE_SOURCE,
       }));
 
-      const { constituents: _constituents, ...summary } = indexDetail;
       return {
         index: summary,
         interval,
@@ -335,7 +413,7 @@ export class MarketDataService {
     // Derived intraday interval ("5m", "15m", "1h"): aggregate from "1m" candles
     const multiplier = ROLLUP_SOURCE_MULTIPLIER[interval];
     const sourceFilter: QueryFilter<IMarketIndexCandle> = {
-      indexId: indexDetail._id,
+      indexId: summary._id,
       interval: "1m",
     };
 
@@ -354,6 +432,7 @@ export class MarketDataService {
 
     const maxSourceDocs = (limit + 2) * multiplier;
     const oneMinuteDocs = await MarketIndexCandleModel.find(sourceFilter)
+      .select(INDEX_CANDLE_PROJECTION)
       .sort({ openTime: -1 })
       .limit(maxSourceDocs)
       .lean<IMarketIndexCandle[]>()
@@ -373,7 +452,6 @@ export class MarketDataService {
     }
 
     const sliced = aggregated.slice(-limit);
-    const { constituents: _constituents, ...summary } = indexDetail;
 
     return {
       index: summary,
@@ -461,6 +539,7 @@ export class MarketDataService {
       }
 
       const docs = await MarketCandleModel.find(filter)
+        .select(EQUITY_CANDLE_PROJECTION)
         .sort({ openTime: -1 })
         .limit(limit)
         .lean<IMarketCandle[]>()
@@ -506,6 +585,7 @@ export class MarketDataService {
 
     const maxSourceDocs = (limit + 2) * multiplier;
     const oneMinuteDocs = await MarketCandleModel.find(sourceFilter)
+      .select(EQUITY_CANDLE_PROJECTION)
       .sort({ openTime: -1 })
       .limit(maxSourceDocs)
       .lean<IMarketCandle[]>()

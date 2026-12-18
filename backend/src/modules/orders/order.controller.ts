@@ -22,6 +22,27 @@ const FORBIDDEN_CLIENT_PRICE_FIELDS = [
   "totalValuePaise",
 ] as const;
 
+const ORDER_LIST_PROJECTION = {
+  _id: 1,
+  userId: 1,
+  practiceAccountId: 1,
+  instrumentId: 1,
+  symbol: 1,
+  exchange: 1,
+  side: 1,
+  orderType: 1,
+  quantity: 1,
+  status: 1,
+  executedQuantity: 1,
+  executionPricePaise: 1,
+  totalValuePaise: 1,
+  rejectionCode: 1,
+  rejectionReason: 1,
+  executedAt: 1,
+  rejectedAt: 1,
+  createdAt: 1,
+} as const;
+
 export interface OrderControllerDependencies {
   orderExecutionService?: OrderExecutionService;
   practiceAccountService?: PracticeAccountService;
@@ -290,6 +311,7 @@ export class OrderController {
 
       const [items, total] = await Promise.all([
         OrderModel.find(filter)
+          .select(ORDER_LIST_PROJECTION)
           .sort({ createdAt: -1, _id: -1 })
           .skip(skip)
           .limit(limit)

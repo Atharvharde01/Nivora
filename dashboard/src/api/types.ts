@@ -164,9 +164,9 @@ export type CandleInterval = "1m" | "5m" | "15m" | "1h" | "1d";
 
 export const INITIAL_CANDLE_LIMITS: Readonly<Record<CandleInterval, number>> = Object.freeze({
   "1m": 375,
-  "5m": 200,
-  "15m": 200,
-  "1h": 120,
+  "5m": 150,
+  "15m": 120,
+  "1h": 72,
   "1d": 90,
 });
 

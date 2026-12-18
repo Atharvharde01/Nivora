@@ -19,6 +19,13 @@ import {
   resetInFlightGetCacheForTesting,
   resetRateLimitCooldownsForTesting,
 } from "../../../utils/requestControl";
+import {
+  BACKEND_CONNECTING_MESSAGE,
+  BACKEND_WAKING_MESSAGE,
+  backendReadiness,
+  BackendUnavailableError,
+  resetBackendReadinessForTesting,
+} from "../../../utils/backendReadiness";
 
 // Mock Lightweight Charts
 const mockSeries = {
@@ -171,6 +178,7 @@ describe("CandlestickChart Component", () => {
     clearChartCandleCacheForTesting();
     resetInFlightGetCacheForTesting();
     resetRateLimitCooldownsForTesting();
+    resetBackendReadinessForTesting();
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       get: () => "visible",
@@ -927,6 +935,85 @@ describe("CandlestickChart Component", () => {
       });
       expect(getIndexCandlesSpy).toHaveBeenCalledTimes(2);
     } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("shows backend connecting/waking message inside chart container and auto-recovers once ready", async () => {
+    jest.useFakeTimers();
+    try {
+      let now = 10_000;
+      let allowReady = false;
+      resetBackendReadinessForTesting({
+        assumeReady: false,
+        nowFn: () => now,
+        wakingThresholdMs: 5_000,
+        initialRetryDelayMs: 2_000,
+        maxRetryDelayMs: 2_000,
+        maxWaitMs: 30_000,
+        probeFn: async () => allowReady,
+      });
+
+      const getIndexCandlesSpy = jest
+        .spyOn(MarketApi, "getIndexCandles")
+        .mockRejectedValueOnce(new BackendUnavailableError())
+        .mockResolvedValueOnce({
+          success: true,
+          data: mockIndexCandlesResponse,
+        });
+
+      render(
+        <AuthProvider autoBootstrap={false}>
+          <AuthenticatedWrapper>
+            <CandlestickChart
+              instrument={mockIndexInstrument}
+              interval="1m"
+              onIntervalChange={() => {}}
+            />
+          </AuthenticatedWrapper>
+        </AuthProvider>
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Trigger waking state after initial transient failure
+      const wakePromise = backendReadiness.ensureReady();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId("candlestick-canvas-container")).toBeInTheDocument();
+      expect(screen.getByText(BACKEND_CONNECTING_MESSAGE)).toBeInTheDocument();
+      expect(screen.queryByTestId("chart-error")).not.toBeInTheDocument();
+
+      await act(async () => {
+        now += 5_000;
+        jest.advanceTimersByTime(5_000);
+        for (let i = 0; i < 8; i += 1) {
+          await Promise.resolve();
+        }
+      });
+      expect(screen.getByText(BACKEND_WAKING_MESSAGE)).toBeInTheDocument();
+
+      // Backend comes back online -> chart auto-recovers without manual Retry click
+      allowReady = true;
+      await act(async () => {
+        now += 2_000;
+        jest.advanceTimersByTime(2_000);
+        for (let i = 0; i < 8; i += 1) {
+          await Promise.resolve();
+        }
+        await wakePromise;
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getIndexCandlesSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId("chart-error")).not.toBeInTheDocument();
+    } finally {
+      resetBackendReadinessForTesting();
       jest.useRealTimers();
     }
   });

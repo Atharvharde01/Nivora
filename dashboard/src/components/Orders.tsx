@@ -7,10 +7,22 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { OrdersApi } from "../api/client";
-import { OrderDto, formatRupees, paiseToRupees } from "../api/types";
+import {
+  isTransientTransportOrGatewayError,
+  OrdersApi,
+} from "../api/client";
+import {
+  OrderDto,
+  OrdersListResult,
+  formatRupees,
+  paiseToRupees,
+} from "../api/types";
 import { useAuth } from "../context/AuthContext";
 import { usePortfolio } from "../context/PortfolioContext";
+import {
+  isBackendUnavailableError,
+  useBackendReadiness,
+} from "../utils/backendReadiness";
 import {
   computeBackoffDelayMs,
   extractHttpRetryInfo,
@@ -20,30 +32,53 @@ import {
 import { ReceiptLong, Refresh } from "@mui/icons-material";
 
 const ORDERS_COOLDOWN_KEY = "orders:list";
+export const ORDERS_PAGE_SIZE = 20;
+const SKELETON_ROWS = [0, 1, 2, 3, 4];
 
 export const Orders: React.FC = () => {
-  const { isAuthenticated, token } = useAuth();
+  const { isAuthenticated, token, user } = useAuth();
   const { ordersRefreshKey } = usePortfolio();
+  const backendReadiness = useBackendReadiness();
+  const isBackendWaking =
+    backendReadiness.status === "connecting" ||
+    backendReadiness.status === "waking";
 
-  // Synchronous auth-session generation tracking
+  // Synchronous auth-session generation tracking keyed by user ID when available
+  // so silent JWT access-token rotation does not wipe loaded rows, while still
+  // isolating distinct users and token-only test harnesses.
+  const isCurrentSessionActive = isAuthenticated && Boolean(token);
+  const sessionIdentity = !isCurrentSessionActive
+    ? "anon"
+    : user?.id
+    ? `uid:${user.id}`
+    : `tok:${token}`;
+
   const authSessionGenRef = useRef<number>(0);
-  const prevTokenRef = useRef<string | null>(token);
+  const prevSessionIdentityRef = useRef<string>(sessionIdentity);
 
-  if (prevTokenRef.current !== token) {
-    prevTokenRef.current = token;
+  if (prevSessionIdentityRef.current !== sessionIdentity) {
+    prevSessionIdentityRef.current = sessionIdentity;
     authSessionGenRef.current += 1;
   }
 
   const isMountedRef = useRef<boolean>(true);
-
-  // Monotonically increasing request ID (replaces global boolean lock)
   const ordersRequestIdRef = useRef<number>(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const errorWasTransientRef = useRef<boolean>(false);
+  const prevReadinessStatusRef = useRef(backendReadiness.status);
+  const prevRefreshKeyRef = useRef<number>(ordersRefreshKey);
 
-  // Session-scoped Orders State
+  // Session-scoped Orders & Pagination State
+  const [pageState, setPageState] = useState<{
+    page: number;
+    sessionGen: number;
+  }>({ page: 1, sessionGen: 0 });
+
   const [ordersState, setOrdersState] = useState<{
     items: OrderDto[];
+    pagination: OrdersListResult["pagination"] | null;
     sessionGen: number;
-  }>({ items: [], sessionGen: 0 });
+  }>({ items: [], pagination: null, sessionGen: 0 });
 
   const [loadingState, setLoadingState] = useState<{
     loading: boolean;
@@ -63,6 +98,8 @@ export const Orders: React.FC = () => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
     };
   }, []);
 
@@ -87,12 +124,23 @@ export const Orders: React.FC = () => {
 
   // Synchronously derived states: immediately null/empty when session does not match
   const activeSessionGen = authSessionGenRef.current;
-  const isCurrentSessionActive = isAuthenticated && Boolean(token);
+
+  const currentPage =
+    isCurrentSessionActive && pageState.sessionGen === activeSessionGen
+      ? pageState.page
+      : 1;
 
   const orders =
     isCurrentSessionActive && ordersState.sessionGen === activeSessionGen
       ? ordersState.items
       : [];
+
+  const pagination =
+    isCurrentSessionActive && ordersState.sessionGen === activeSessionGen
+      ? ordersState.pagination
+      : null;
+
+  const totalOrdersCount = pagination?.total ?? orders.length;
 
   const loading =
     isCurrentSessionActive &&
@@ -106,111 +154,194 @@ export const Orders: React.FC = () => {
       ? errorState.error
       : null;
 
-  const fetchOrders = useCallback(async () => {
-    const sessionGen = authSessionGenRef.current;
+  const fetchOrders = useCallback(
+    async (targetPage: number = 1) => {
+      const sessionGen = authSessionGenRef.current;
 
-    if (!isAuthenticated || !token) {
-      setOrdersState({ items: [], sessionGen });
-      setErrorState({ error: null, sessionGen });
-      setLoadingState({ loading: false, sessionGen, requestId: 0 });
-      return;
-    }
-
-    const remainingCooldown = rateLimitCooldowns.getRemainingMs(ORDERS_COOLDOWN_KEY);
-    if (remainingCooldown > 0) {
-      const until = rateLimitCooldowns.getBlockedUntil(ORDERS_COOLDOWN_KEY);
-      if (isMountedRef.current && until) {
-        setRetryBlockedUntilMs(until);
-      }
-      return;
-    }
-
-    const requestId = ++ordersRequestIdRef.current;
-
-    if (isMountedRef.current) {
-      setLoadingState({ loading: true, sessionGen, requestId });
-      setErrorState({ error: null, sessionGen });
-    }
-
-    try {
-      const res = await OrdersApi.getOrders({ limit: 50 });
-
-      // Guard: Discard responses whose session generation is no longer active,
-      // or if superseded by a newer request in the same session
-      if (
-        !isMountedRef.current ||
-        authSessionGenRef.current !== sessionGen ||
-        ordersRequestIdRef.current !== requestId
-      ) {
-        return;
-      }
-
-      if (res.success && res.data?.items) {
-        rateLimitCooldowns.clear(ORDERS_COOLDOWN_KEY);
-        setRetryBlockedUntilMs(null);
-        setOrdersState({ items: res.data.items, sessionGen });
+      if (!isCurrentSessionActive) {
+        abortControllerRef.current?.abort();
+        abortControllerRef.current = null;
+        setOrdersState({ items: [], pagination: null, sessionGen });
         setErrorState({ error: null, sessionGen });
-      } else {
-        const errorMsg =
-          typeof res.error === "object" && res.error !== null && "message" in res.error
-            ? String((res.error as { message: unknown }).message)
-            : typeof res.error === "string"
-            ? res.error
-            : "Failed to load orders.";
-        setErrorState({ error: errorMsg, sessionGen });
-      }
-    } catch (err: unknown) {
-      if (
-        isAbortError(err) ||
-        !isMountedRef.current ||
-        authSessionGenRef.current !== sessionGen ||
-        ordersRequestIdRef.current !== requestId
-      ) {
+        setLoadingState({ loading: false, sessionGen, requestId: 0 });
         return;
       }
-      const retryInfo = extractHttpRetryInfo(err, "Failed to load orders.");
-      if (retryInfo.isRateLimited) {
-        const delayMs = computeBackoffDelayMs(1, {
-          retryAfterMs: retryInfo.retryAfterMs,
-          baseDelayMs: 5000,
-          maxDelayMs: 60000,
-        });
-        const until = rateLimitCooldowns.setCooldown(ORDERS_COOLDOWN_KEY, delayMs);
-        setRetryBlockedUntilMs(until);
-      }
-      setErrorState({
-        error: retryInfo.message,
-        sessionGen,
-      });
-    } finally {
-      if (
-        isMountedRef.current &&
-        authSessionGenRef.current === sessionGen &&
-        ordersRequestIdRef.current === requestId
-      ) {
-        setLoadingState({ loading: false, sessionGen, requestId });
-      }
-    }
-  }, [isAuthenticated, token]);
 
-  // Refetch when authentication changes, or when signal is triggered
+      const remainingCooldown = rateLimitCooldowns.getRemainingMs(ORDERS_COOLDOWN_KEY);
+      if (remainingCooldown > 0) {
+        const until = rateLimitCooldowns.getBlockedUntil(ORDERS_COOLDOWN_KEY);
+        if (isMountedRef.current && until) {
+          setRetryBlockedUntilMs(until);
+        }
+        return;
+      }
+
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const requestId = ++ordersRequestIdRef.current;
+      errorWasTransientRef.current = false;
+
+      if (isMountedRef.current) {
+        setLoadingState({ loading: true, sessionGen, requestId });
+        setErrorState({ error: null, sessionGen });
+      }
+
+      try {
+        const res = await OrdersApi.getOrders(
+          { page: targetPage, limit: ORDERS_PAGE_SIZE },
+          { signal: controller.signal }
+        );
+
+        // Guard: Discard responses whose session generation is no longer active,
+        // or if superseded by a newer request in the same session
+        if (
+          !isMountedRef.current ||
+          authSessionGenRef.current !== sessionGen ||
+          ordersRequestIdRef.current !== requestId
+        ) {
+          return;
+        }
+
+        if (res.success && res.data?.items) {
+          rateLimitCooldowns.clear(ORDERS_COOLDOWN_KEY);
+          setRetryBlockedUntilMs(null);
+          errorWasTransientRef.current = false;
+          setOrdersState({
+            items: res.data.items,
+            pagination: res.data.pagination ?? null,
+            sessionGen,
+          });
+          setErrorState({ error: null, sessionGen });
+        } else {
+          const errorMsg =
+            typeof res.error === "object" && res.error !== null && "message" in res.error
+              ? String((res.error as { message: unknown }).message)
+              : typeof res.error === "string"
+              ? res.error
+              : "Failed to load orders.";
+          setErrorState({ error: errorMsg, sessionGen });
+        }
+      } catch (err: unknown) {
+        if (
+          isAbortError(err) ||
+          !isMountedRef.current ||
+          authSessionGenRef.current !== sessionGen ||
+          ordersRequestIdRef.current !== requestId
+        ) {
+          return;
+        }
+        const retryInfo = extractHttpRetryInfo(err, "Failed to load orders.");
+        errorWasTransientRef.current =
+          retryInfo.isServerError ||
+          isBackendUnavailableError(err) ||
+          isTransientTransportOrGatewayError(err);
+        if (retryInfo.isRateLimited) {
+          const delayMs = computeBackoffDelayMs(1, {
+            retryAfterMs: retryInfo.retryAfterMs,
+            baseDelayMs: 5000,
+            maxDelayMs: 60000,
+          });
+          const until = rateLimitCooldowns.setCooldown(ORDERS_COOLDOWN_KEY, delayMs);
+          setRetryBlockedUntilMs(until);
+        }
+        setErrorState({
+          error: retryInfo.message,
+          sessionGen,
+        });
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        if (
+          isMountedRef.current &&
+          authSessionGenRef.current === sessionGen &&
+          ordersRequestIdRef.current === requestId
+        ) {
+          setLoadingState({ loading: false, sessionGen, requestId });
+        }
+      }
+    },
+    [isCurrentSessionActive, sessionIdentity] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  // Refetch when authentication, page, or order-mutation refresh signal changes
   useEffect(() => {
-    fetchOrders();
-  }, [fetchOrders, ordersRefreshKey]);
+    const refreshTriggered = prevRefreshKeyRef.current !== ordersRefreshKey;
+    prevRefreshKeyRef.current = ordersRefreshKey;
+    if (refreshTriggered && currentPage !== 1) {
+      setPageState({ page: 1, sessionGen: authSessionGenRef.current });
+      return;
+    }
+    void fetchOrders(currentPage);
+    return () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, [fetchOrders, currentPage, ordersRefreshKey]);
+
+  // Automatically recover after a transient cold-start failure once readiness reports ready
+  useEffect(() => {
+    const prev = prevReadinessStatusRef.current;
+    prevReadinessStatusRef.current = backendReadiness.status;
+    if (
+      backendReadiness.status === "ready" &&
+      (prev === "connecting" || prev === "waking" || prev === "unavailable") &&
+      error !== null &&
+      errorWasTransientRef.current &&
+      !loading &&
+      isCurrentSessionActive
+    ) {
+      void fetchOrders(currentPage);
+    }
+  }, [
+    backendReadiness.status,
+    error,
+    loading,
+    isCurrentSessionActive,
+    fetchOrders,
+    currentPage,
+  ]);
+
+  const handleRefresh = () => {
+    void fetchOrders(currentPage);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    const maxPage = pagination?.totalPages ?? 1;
+    if (nextPage < 1 || nextPage > maxPage || nextPage === currentPage || loading) {
+      return;
+    }
+    setPageState({ page: nextPage, sessionGen: authSessionGenRef.current });
+  };
+
+  const showInitialSkeleton = loading && orders.length === 0;
+  const showInlineRefresh = loading && orders.length > 0;
+  const loadingMessage =
+    isBackendWaking && backendReadiness.message
+      ? backendReadiness.message
+      : "Loading orders...";
+  const totalPages = Math.max(1, pagination?.totalPages ?? 1);
+  const pageStart = orders.length > 0 ? (currentPage - 1) * ORDERS_PAGE_SIZE + 1 : 0;
+  const pageEnd =
+    orders.length > 0
+      ? Math.min(totalOrdersCount, pageStart + orders.length - 1)
+      : 0;
 
   return (
     <div className="view-container">
       <div className="view-header">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
           <div>
-            <h2 className="view-title">Orders ({orders.length})</h2>
+            <h2 className="view-title">Orders ({totalOrdersCount})</h2>
             <p className="view-subtitle">Order History • Executed, received, and rejected market orders</p>
           </div>
           {isAuthenticated && (
             <button
               type="button"
               className="btn btn-grey"
-              onClick={fetchOrders}
+              onClick={handleRefresh}
               disabled={loading || retryCooldownSec > 0}
               title={
                 retryCooldownSec > 0
@@ -226,11 +357,45 @@ export const Orders: React.FC = () => {
         </div>
       </div>
 
-      {loading && <div className="loading-state">Loading orders...</div>}
+      {showInitialSkeleton && (
+        <div
+          className="table-skeleton-card"
+          role="status"
+          aria-busy="true"
+          data-testid="orders-skeleton"
+        >
+          <div className="table-skeleton-header">
+            <span className="spinner-ring spinner-ring-sm" aria-hidden="true" />
+            <span>{loadingMessage}</span>
+          </div>
+          {SKELETON_ROWS.map((row) => (
+            <div key={row} className="table-skeleton-row">
+              <span className="skeleton-bar skeleton-w-md" />
+              <span className="skeleton-bar skeleton-w-sm" />
+              <span className="skeleton-bar skeleton-w-xs" />
+              <span className="skeleton-bar skeleton-w-sm" />
+              <span className="skeleton-bar skeleton-w-md" />
+            </div>
+          ))}
+        </div>
+      )}
 
       {error && !loading && (
-        <div className="error-state-card" style={{ padding: "16px", color: "#DC2626", background: "#FEF2F2", borderRadius: "4px", marginBottom: "16px" }}>
-          <p><strong>Error loading orders:</strong> {error}</p>
+        <div className="error-state-card error-state-card-row" role="alert">
+          <p style={{ margin: 0 }}>
+            <strong>Error loading orders:</strong> {error}
+          </p>
+          {isAuthenticated && (
+            <button
+              type="button"
+              className="btn btn-grey"
+              onClick={handleRefresh}
+              disabled={retryCooldownSec > 0}
+              data-testid="orders-retry-button"
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
 
@@ -245,9 +410,18 @@ export const Orders: React.FC = () => {
           </p>
         </div>
       ) : (
-        !loading &&
         orders.length > 0 && (
-          <div className="order-table-container">
+          <div className={`order-table-container ${showInlineRefresh ? "table-refreshing" : ""}`}>
+            {showInlineRefresh && (
+              <div className="table-refreshing-bar" role="status" data-testid="orders-refreshing">
+                <span className="spinner-ring spinner-ring-sm" aria-hidden="true" />
+                <span>
+                  {isBackendWaking && backendReadiness.message
+                    ? backendReadiness.message
+                    : "Refreshing orders..."}
+                </span>
+              </div>
+            )}
             <table className="nivora-table">
               <thead>
                 <tr>
@@ -329,6 +503,34 @@ export const Orders: React.FC = () => {
                 })}
               </tbody>
             </table>
+            {totalPages > 1 && (
+              <div className="table-pagination-bar" data-testid="orders-pagination">
+                <span className="table-pagination-info">
+                  Showing {pageStart}–{pageEnd} of {totalOrdersCount}
+                </span>
+                <div className="table-pagination-actions">
+                  <button
+                    type="button"
+                    className="btn btn-grey"
+                    onClick={() => handlePageChange(currentPage - 1)}
+                    disabled={loading || currentPage <= 1}
+                  >
+                    Previous
+                  </button>
+                  <span className="table-pagination-page">
+                    Page {currentPage} of {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-grey"
+                    onClick={() => handlePageChange(currentPage + 1)}
+                    disabled={loading || currentPage >= totalPages}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )
       )}

@@ -9,6 +9,7 @@ import {
   resetInFlightGetCacheForTesting,
   resetRateLimitCooldownsForTesting,
 } from "../../utils/requestControl";
+import { ORDERS_PAGE_SIZE } from "../Orders";
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -165,7 +166,10 @@ describe("Orders Component — Orders History Suite", () => {
     });
 
     await waitFor(() => {
-      expect(getOrdersSpy).toHaveBeenCalledWith({ limit: 50 });
+      expect(getOrdersSpy).toHaveBeenCalledWith(
+        { page: 1, limit: ORDERS_PAGE_SIZE },
+        { signal: expect.any(Object) }
+      );
       expect(screen.getByText("Orders (3)")).toBeInTheDocument();
     });
 
@@ -597,5 +601,92 @@ describe("Orders Component — Asynchronous Concurrency & Race Protection Suite"
       resetRateLimitCooldownsForTesting();
       jest.useRealTimers();
     }
+  });
+
+  test("preserves loaded rows during refresh, provides inline Retry on failure, and supports pagination", async () => {
+    const refreshDeferred = createDeferred<any>();
+    const getOrdersSpy = jest
+      .spyOn(OrdersApi, "getOrders")
+      .mockResolvedValueOnce({
+        success: true,
+        data: {
+          items: [mockOrders[0]], // INFY
+          pagination: { page: 1, limit: ORDERS_PAGE_SIZE, total: 25, totalPages: 2 },
+        },
+      })
+      .mockImplementationOnce(() => refreshDeferred.promise)
+      .mockResolvedValueOnce({
+        success: true,
+        data: {
+          items: [mockOrders[1]], // TCS on page 2
+          pagination: { page: 2, limit: ORDERS_PAGE_SIZE, total: 25, totalPages: 2 },
+        },
+      })
+      .mockRejectedValueOnce(new Error("Temporary 503"))
+      .mockResolvedValueOnce({
+        success: true,
+        data: {
+          items: [mockOrders[2]], // RELIANCE after retry
+          pagination: { page: 2, limit: ORDERS_PAGE_SIZE, total: 25, totalPages: 2 },
+        },
+      });
+
+    renderOrdersView();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Login User 1"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Orders (25)")).toBeInTheDocument();
+      expect(screen.getByText("INFY")).toBeInTheDocument();
+      expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+    });
+
+    // Trigger refresh: previously loaded INFY stays visible with refreshing bar
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Refresh/i }));
+    });
+    expect(screen.getByText("INFY")).toBeInTheDocument();
+    expect(screen.getByTestId("orders-refreshing")).toBeInTheDocument();
+
+    await act(async () => {
+      refreshDeferred.resolve({
+        success: true,
+        data: {
+          items: [mockOrders[0]],
+          pagination: { page: 1, limit: ORDERS_PAGE_SIZE, total: 25, totalPages: 2 },
+        },
+      });
+    });
+
+    // Navigate to page 2
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    });
+    await waitFor(() => {
+      expect(getOrdersSpy).toHaveBeenLastCalledWith(
+        { page: 2, limit: ORDERS_PAGE_SIZE },
+        { signal: expect.any(Object) }
+      );
+      expect(screen.getByText("TCS")).toBeInTheDocument();
+      expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    });
+
+    // Simulate failed refresh -> inline Retry button recovers
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Refresh/i }));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Temporary 503/)).toBeInTheDocument();
+      expect(screen.getByText("TCS")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("orders-retry-button"));
+    });
+    await waitFor(() => {
+      expect(screen.getByText("RELIANCE")).toBeInTheDocument();
+    });
   });
 });

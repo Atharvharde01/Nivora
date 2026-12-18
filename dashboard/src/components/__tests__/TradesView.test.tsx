@@ -8,7 +8,7 @@ import React from "react";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { AuthProvider, useAuth } from "../../context/AuthContext";
 import { PortfolioProvider, usePortfolio } from "../../context/PortfolioContext";
-import { TradesView } from "../TradesView";
+import { TradesView, TRADES_PAGE_SIZE } from "../TradesView";
 import { TradesApi, PortfolioApi, AccountsApi } from "../../api/client";
 import { TradeDto } from "../../api/types";
 
@@ -475,6 +475,93 @@ describe("TradesView Component — Asynchronous Concurrency & Race Protection Su
 
     await waitFor(() => {
       expect(screen.queryByText("Loading trades...")).not.toBeInTheDocument();
+      expect(screen.getByText("TCS")).toBeInTheDocument();
+    });
+  });
+
+  test("preserves loaded rows during refresh, provides inline Retry on error, and paginates", async () => {
+    const refreshDeferred = createDeferred<any>();
+    const getTradesSpy = jest
+      .spyOn(TradesApi, "getTrades")
+      .mockResolvedValueOnce({
+        success: true,
+        data: {
+          items: [mockTrades[0]], // INFY
+          pagination: { page: 1, limit: TRADES_PAGE_SIZE, total: 22, totalPages: 2 },
+        },
+      })
+      .mockImplementationOnce(() => refreshDeferred.promise)
+      .mockResolvedValueOnce({
+        success: true,
+        data: {
+          items: [mockTrades[1]], // TCS page 2
+          pagination: { page: 2, limit: TRADES_PAGE_SIZE, total: 22, totalPages: 2 },
+        },
+      })
+      .mockRejectedValueOnce(new Error("Gateway Timeout"))
+      .mockResolvedValueOnce({
+        success: true,
+        data: {
+          items: [mockTrades[1]],
+          pagination: { page: 2, limit: TRADES_PAGE_SIZE, total: 22, totalPages: 2 },
+        },
+      });
+
+    renderTradesView();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Login User 1"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Trades (22)")).toBeInTheDocument();
+      expect(screen.getByText("INFY")).toBeInTheDocument();
+      expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+    });
+
+    // Preserves INFY while refreshing
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Refresh/i }));
+    });
+    expect(screen.getByText("INFY")).toBeInTheDocument();
+    expect(screen.getByTestId("trades-refreshing")).toBeInTheDocument();
+
+    await act(async () => {
+      refreshDeferred.resolve({
+        success: true,
+        data: {
+          items: [mockTrades[0]],
+          pagination: { page: 1, limit: TRADES_PAGE_SIZE, total: 22, totalPages: 2 },
+        },
+      });
+    });
+
+    // Paginate to page 2
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    });
+    await waitFor(() => {
+      expect(getTradesSpy).toHaveBeenLastCalledWith(
+        { page: 2, limit: TRADES_PAGE_SIZE },
+        { signal: expect.any(Object) }
+      );
+      expect(screen.getByText("TCS")).toBeInTheDocument();
+    });
+
+    // Refresh fails -> inline Retry preserves TCS and recovers
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Refresh/i }));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Gateway Timeout/)).toBeInTheDocument();
+      expect(screen.getByText("TCS")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("trades-retry-button"));
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/Gateway Timeout/)).not.toBeInTheDocument();
       expect(screen.getByText("TCS")).toBeInTheDocument();
     });
   });

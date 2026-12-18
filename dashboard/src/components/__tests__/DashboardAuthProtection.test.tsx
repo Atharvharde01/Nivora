@@ -48,6 +48,7 @@ import {
   UserProfileApi,
   WatchlistApi,
 } from "../../api/client";
+import { BackendUnavailableError } from "../../utils/backendReadiness";
 
 function mockProtectedDataApis() {
   const indicesSpy = jest.spyOn(MarketApi, "getIndices").mockResolvedValue({
@@ -403,5 +404,49 @@ describe("Dashboard Protected Routes, DisplayName & Session Lifecycle", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Close Marketwatch" }));
     expect(sidebar).not.toHaveClass("open");
+  });
+
+  test("shows recoverable unavailable screen instead of redirecting when session bootstrap fails transiently", async () => {
+    mockProtectedDataApis();
+    const refreshSpy = jest
+      .spyOn(AuthApi, "refresh")
+      .mockRejectedValueOnce(new BackendUnavailableError())
+      .mockResolvedValueOnce({
+        success: true,
+        accessToken: "recovered-jwt",
+        user: {
+          id: "user-1",
+          email: "atharv@nivora.in",
+          displayName: "Atharv Harde",
+          status: "ACTIVE",
+        },
+        session: {
+          id: "sess-1",
+          status: "ACTIVE",
+          idleExpiresAt: "2026-11-26T00:00:00.000Z",
+          absoluteExpiresAt: "2026-12-19T00:00:00.000Z",
+        },
+      });
+    const redirectSpy = jest.fn();
+
+    render(
+      <MemoryRouter initialEntries={["/orders"]}>
+        <Home onRedirectToSignup={redirectSpy} />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("auth-unavailable-screen")).toBeInTheDocument();
+    });
+    expect(redirectSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("user-display-name")).toHaveTextContent("Atharv Harde");
+    });
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
   });
 });

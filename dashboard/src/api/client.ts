@@ -7,9 +7,20 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from "axios";
 import {
   buildDedupKey,
+  computeBackoffDelayMs,
   inFlightGetDeduplicator,
+  isAbortError,
   resetInFlightGetCacheForTesting,
 } from "../utils/requestControl";
+import {
+  configureBackendReadinessBaseUrl,
+  ensureBackendReady,
+  isBackendReadyFresh,
+  isBackendUnavailableError,
+  markBackendActivity,
+  markBackendPossiblySleeping,
+  resetBackendReadinessForTesting,
+} from "../utils/backendReadiness";
 import {
   ApiResponse,
   AuthCsrfResponse,
@@ -45,6 +56,11 @@ import {
 export const DEFAULT_API_URL = "http://localhost:5000";
 export const DEFAULT_FRONTEND_URL = "http://localhost:3000";
 export const API_TIMEOUT_MS = 10000;
+export const LONG_READ_TIMEOUT_MS = 30000;
+export const AUTH_LIFECYCLE_TIMEOUT_MS = 20000;
+export const MAX_SAFE_GET_RETRIES = 2;
+export const SAFE_GET_RETRY_BASE_DELAY_MS = 1000;
+export const SAFE_GET_RETRY_MAX_DELAY_MS = 8000;
 export const CSRF_COOKIE_NAME = "XSRF-TOKEN";
 export const CSRF_HEADER_NAME = "X-CSRF-Token";
 
@@ -109,6 +125,8 @@ export function clearInMemoryCsrfToken(): void {
   inMemoryCsrfToken = null;
 }
 
+configureBackendReadinessBaseUrl(baseURL);
+
 export const apiClient: AxiosInstance = axios.create({
   baseURL,
   timeout: API_TIMEOUT_MS,
@@ -121,9 +139,180 @@ export const apiClient: AxiosInstance = axios.create({
 let tokenGetter: (() => string | null) | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 let tokenRefresher: (() => Promise<string | null>) | null = null;
+let safeGetRetryBaseDelayMs =
+  process.env.NODE_ENV === "test" ? 0 : SAFE_GET_RETRY_BASE_DELAY_MS;
+let safeGetRetryEnabled = process.env.NODE_ENV !== "test";
 
 interface RetryableRequestConfig extends InternalAxiosRequestConfig {
   _retriedAfterRefresh?: boolean;
+  _transientRetryCount?: number;
+  _skipReadinessCheck?: boolean;
+  _skipTransientRetry?: boolean;
+}
+
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+function normalizeRequestPathname(url: string | undefined): string {
+  if (!url) {
+    return "";
+  }
+  const withoutQuery = url.split("?")[0] || "";
+  if (/^https?:\/\//i.test(withoutQuery)) {
+    try {
+      return new URL(withoutQuery).pathname;
+    } catch {
+      return withoutQuery;
+    }
+  }
+  return withoutQuery;
+}
+
+function isHealthEndpoint(url: string | undefined): boolean {
+  const pathname = normalizeRequestPathname(url);
+  return pathname === "/health" || pathname.startsWith("/health/");
+}
+
+/**
+ * Selects an endpoint-appropriate bounded timeout without overriding explicit caller values.
+ * Never sets all requests globally to 90 seconds (cold-start waiting is handled separately
+ * by the shared `/health/ready` readiness controller).
+ */
+export function resolveRequestTimeoutMs(config: {
+  url?: string;
+  method?: string;
+  timeout?: number;
+}): number {
+  if (
+    typeof config.timeout === "number" &&
+    config.timeout > 0 &&
+    config.timeout !== API_TIMEOUT_MS
+  ) {
+    return config.timeout;
+  }
+
+  const method = (config.method || "get").toLowerCase();
+  const pathname = normalizeRequestPathname(config.url);
+
+  if (
+    method === "get" &&
+    (pathname.endsWith("/candles") ||
+      pathname === "/api/v1/orders" ||
+      pathname.startsWith("/api/v1/orders/") ||
+      pathname === "/api/v1/trades" ||
+      pathname.startsWith("/api/v1/trades/"))
+  ) {
+    return LONG_READ_TIMEOUT_MS;
+  }
+
+  if (pathname === "/auth/csrf" || pathname === "/auth/refresh") {
+    return AUTH_LIFECYCLE_TIMEOUT_MS;
+  }
+
+  return API_TIMEOUT_MS;
+}
+
+/**
+ * Returns true when an error represents a transient network, timeout, or gateway (502/503/504)
+ * failure rather than an application/auth/validation response.
+ */
+export function isTransientTransportOrGatewayError(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  if (isAbortError(err) || isBackendUnavailableError(err)) {
+    return false;
+  }
+  const axiosLike = err as {
+    code?: string;
+    isAxiosError?: boolean;
+    response?: { status?: number };
+  };
+  const status = axiosLike.response?.status;
+  if (typeof status === "number") {
+    return TRANSIENT_GATEWAY_STATUSES.has(status);
+  }
+  if (axiosLike.code === "ECONNABORTED" || axiosLike.code === "ETIMEDOUT") {
+    return true;
+  }
+  if (axiosLike.code === "ERR_NETWORK" || axiosLike.isAxiosError) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when a failed request is eligible for bounded automatic retry.
+ * Strictly permits safe GET requests on transient transport/timeout/502/503/504 failures.
+ * Never retries 4xx (400/401/403/404/422/429), 500, aborts, or non-GET mutations (BUY/SELL/OTP).
+ */
+export function isRetryableTransientGetError(
+  error: unknown,
+  config?: {
+    url?: string;
+    method?: string;
+    signal?: unknown;
+    _skipTransientRetry?: boolean;
+    _transientRetryCount?: number;
+  }
+): boolean {
+  if (!config || config._skipTransientRetry || isHealthEndpoint(config.url)) {
+    return false;
+  }
+  if ((config.method || "get").toLowerCase() !== "get") {
+    return false;
+  }
+  if ((config.signal as { aborted?: boolean } | undefined)?.aborted) {
+    return false;
+  }
+  if ((config._transientRetryCount ?? 0) >= MAX_SAFE_GET_RETRIES) {
+    return false;
+  }
+  return isTransientTransportOrGatewayError(error);
+}
+
+function waitForRetryDelay(
+  delayMs: number,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) {
+    const cancelErr = new Error("canceled");
+    cancelErr.name = "CanceledError";
+    (cancelErr as Error & { code?: string }).code = "ERR_CANCELED";
+    return Promise.reject(cancelErr);
+  }
+  if (delayMs <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      const cancelErr = new Error("canceled");
+      cancelErr.name = "CanceledError";
+      (cancelErr as Error & { code?: string }).code = "ERR_CANCELED";
+      reject(cancelErr);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export function setSafeGetRetryConfigForTesting(options?: {
+  enabled?: boolean;
+  baseDelayMs?: number;
+}): void {
+  safeGetRetryEnabled =
+    options?.enabled !== undefined
+      ? options.enabled
+      : process.env.NODE_ENV !== "test";
+  safeGetRetryBaseDelayMs =
+    options?.baseDelayMs !== undefined
+      ? options.baseDelayMs
+      : process.env.NODE_ENV === "test"
+      ? 0
+      : SAFE_GET_RETRY_BASE_DELAY_MS;
 }
 
 /**
@@ -152,7 +341,7 @@ export function setTokenRefresher(
   tokenRefresher = refresher;
 }
 
-// Request Interceptor: Attach in-memory bearer token
+// Request Interceptor 0 (synchronous): Attach in-memory bearer token & endpoint-appropriate timeout
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     if (tokenGetter) {
@@ -161,16 +350,47 @@ apiClient.interceptors.request.use(
         config.headers.set("Authorization", `Bearer ${token.trim()}`);
       }
     }
+    if (config.url) {
+      config.timeout = resolveRequestTimeoutMs(config);
+    }
     return config;
   },
   (error: unknown) => Promise.reject(error)
 );
 
-// Response Interceptor: Transparent single-retry refresh on 401 or clean logout
+// Request Interceptor 1 (runs before Interceptor 0 in Axios LIFO order):
+// Shares a single-flight `/health/ready` check before the first request after inactivity.
+apiClient.interceptors.request.use(
+  (config: InternalAxiosRequestConfig) => {
+    const retryable = config as RetryableRequestConfig;
+    if (
+      retryable._skipReadinessCheck ||
+      isHealthEndpoint(retryable.url) ||
+      isBackendReadyFresh()
+    ) {
+      return config;
+    }
+    return ensureBackendReady({
+      signal: retryable.signal as AbortSignal | undefined,
+    }).then(() => config);
+  },
+  (error: unknown) => Promise.reject(error)
+);
+
+// Response Interceptor: Transparent single-retry refresh on 401, activity tracking,
+// and bounded exponential backoff retry strictly for safe GET transient failures.
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    markBackendActivity();
+    return response;
+  },
   (error: AxiosError<ApiResponse<unknown>>) => {
+    if (isBackendUnavailableError(error)) {
+      return Promise.reject(error);
+    }
+
     if (error.response?.status === 401) {
+      markBackendActivity();
       const config = error.config as RetryableRequestConfig | undefined;
       const requestUrl = config?.url || "";
       const isAuthLifecycleEndpoint =
@@ -213,7 +433,34 @@ apiClient.interceptors.response.use(
       if (unauthorizedHandler) {
         unauthorizedHandler();
       }
+      return Promise.reject(error);
     }
+
+    const config = error.config as RetryableRequestConfig | undefined;
+    if (isTransientTransportOrGatewayError(error)) {
+      // Trigger single-flight readiness check on the next request/retry in case Render slept
+      markBackendPossiblySleeping();
+
+      if (safeGetRetryEnabled && isRetryableTransientGetError(error, config) && config) {
+        const nextAttempt = (config._transientRetryCount ?? 0) + 1;
+        config._transientRetryCount = nextAttempt;
+        const delayMs =
+          safeGetRetryBaseDelayMs > 0
+            ? computeBackoffDelayMs(nextAttempt, {
+                baseDelayMs: safeGetRetryBaseDelayMs,
+                maxDelayMs: SAFE_GET_RETRY_MAX_DELAY_MS,
+              })
+            : 0;
+
+        return waitForRetryDelay(
+          delayMs,
+          config.signal as AbortSignal | undefined
+        ).then(() => apiClient.request(config));
+      }
+    } else if (error.response && error.response.status >= 200 && error.response.status < 500) {
+      markBackendActivity();
+    }
+
     return Promise.reject(error);
   }
 );
@@ -230,6 +477,8 @@ export function resetRefreshDeduplicationForTesting(): void {
   inflightCsrfBootstrapPromise = null;
   inMemoryCsrfToken = null;
   resetInFlightGetCacheForTesting();
+  resetBackendReadinessForTesting();
+  setSafeGetRetryConfigForTesting();
 }
 
 export { resetInFlightGetCacheForTesting };

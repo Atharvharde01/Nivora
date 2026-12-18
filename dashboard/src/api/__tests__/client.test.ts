@@ -10,6 +10,12 @@ import {
   DEFAULT_API_URL,
   DEFAULT_FRONTEND_URL,
   API_TIMEOUT_MS,
+  LONG_READ_TIMEOUT_MS,
+  AUTH_LIFECYCLE_TIMEOUT_MS,
+  MAX_SAFE_GET_RETRIES,
+  resolveRequestTimeoutMs,
+  isRetryableTransientGetError,
+  setSafeGetRetryConfigForTesting,
   getFrontendSignupUrl,
   resolveDashboardApiBaseUrl,
   resolveFrontendUrl,
@@ -585,6 +591,146 @@ describe("API Client Configuration & Interceptors", () => {
       postSpy.mockRejectedValueOnce(new Error("Network error"));
       await expect(AuthApi.logout()).rejects.toThrow("Network error");
       expect(getInMemoryCsrfToken()).toBeNull();
+    });
+  });
+
+  describe("Production Performance — Endpoint Timeouts & Bounded Safe GET Retry", () => {
+    beforeEach(() => {
+      resetRefreshDeduplicationForTesting();
+    });
+
+    afterEach(() => {
+      resetRefreshDeduplicationForTesting();
+      jest.restoreAllMocks();
+    });
+
+    test("assigns 30s timeout to chart/orders/trades GETs, 20s to auth lifecycle, and keeps 10s for normal requests and POST orders", () => {
+      expect(
+        resolveRequestTimeoutMs({
+          method: "get",
+          url: "/api/v1/market/indices/NIFTY50/candles?interval=1m",
+        })
+      ).toBe(LONG_READ_TIMEOUT_MS);
+      expect(
+        resolveRequestTimeoutMs({
+          method: "get",
+          url: "/api/v1/market/instruments/664000000000000000000010/candles",
+        })
+      ).toBe(LONG_READ_TIMEOUT_MS);
+      expect(
+        resolveRequestTimeoutMs({ method: "get", url: "/api/v1/orders?page=1&limit=20" })
+      ).toBe(LONG_READ_TIMEOUT_MS);
+      expect(
+        resolveRequestTimeoutMs({ method: "get", url: "/api/v1/trades?page=1&limit=20" })
+      ).toBe(LONG_READ_TIMEOUT_MS);
+
+      expect(resolveRequestTimeoutMs({ method: "get", url: "/auth/csrf" })).toBe(
+        AUTH_LIFECYCLE_TIMEOUT_MS
+      );
+      expect(resolveRequestTimeoutMs({ method: "post", url: "/auth/refresh" })).toBe(
+        AUTH_LIFECYCLE_TIMEOUT_MS
+      );
+
+      // Normal reads and non-idempotent POST order placement stay at bounded default timeout
+      expect(resolveRequestTimeoutMs({ method: "get", url: "/api/v1/watchlist" })).toBe(
+        API_TIMEOUT_MS
+      );
+      expect(resolveRequestTimeoutMs({ method: "post", url: "/api/v1/orders" })).toBe(
+        API_TIMEOUT_MS
+      );
+
+      // Explicit caller timeout override is preserved
+      expect(
+        resolveRequestTimeoutMs({
+          method: "get",
+          url: "/api/v1/watchlist",
+          timeout: 15000,
+        })
+      ).toBe(15000);
+    });
+
+    test("permits retry strictly for safe GET transient failures and never for 4xx, 429, 500, aborts, or POST/BUY/SELL mutations", () => {
+      const getConfig = { method: "get", url: "/api/v1/orders" };
+
+      expect(isRetryableTransientGetError({ code: "ECONNABORTED" }, getConfig)).toBe(true);
+      expect(isRetryableTransientGetError({ code: "ETIMEDOUT" }, getConfig)).toBe(true);
+      expect(
+        isRetryableTransientGetError({ isAxiosError: true, code: "ERR_NETWORK" }, getConfig)
+      ).toBe(true);
+      expect(isRetryableTransientGetError({ response: { status: 502 } }, getConfig)).toBe(true);
+      expect(isRetryableTransientGetError({ response: { status: 503 } }, getConfig)).toBe(true);
+      expect(isRetryableTransientGetError({ response: { status: 504 } }, getConfig)).toBe(true);
+
+      // Stops after MAX_SAFE_GET_RETRIES
+      expect(
+        isRetryableTransientGetError(
+          { response: { status: 503 } },
+          { ...getConfig, _transientRetryCount: MAX_SAFE_GET_RETRIES }
+        )
+      ).toBe(false);
+
+      // Never retry 4xx, 429, 500, aborts, or BackendUnavailableError
+      for (const status of [400, 401, 403, 404, 409, 422, 429, 500]) {
+        expect(isRetryableTransientGetError({ response: { status } }, getConfig)).toBe(false);
+      }
+      expect(isRetryableTransientGetError({ code: "ERR_CANCELED" }, getConfig)).toBe(false);
+      expect(isRetryableTransientGetError({ code: "BACKEND_UNAVAILABLE" }, getConfig)).toBe(
+        false
+      );
+
+      // Never retry POST/PUT/PATCH/DELETE (including BUY/SELL order placement)
+      for (const method of ["post", "put", "patch", "delete"]) {
+        expect(
+          isRetryableTransientGetError(
+            { response: { status: 503 } },
+            { method, url: "/api/v1/orders" }
+          )
+        ).toBe(false);
+        expect(
+          isRetryableTransientGetError(
+            { code: "ECONNABORTED" },
+            { method, url: "/api/v1/orders" }
+          )
+        ).toBe(false);
+      }
+    });
+
+    test("response interceptor retries GET on 503/timeout up to 2 times and skips POST /api/v1/orders", async () => {
+      setSafeGetRetryConfigForTesting({ enabled: true, baseDelayMs: 0 });
+      const interceptor = (apiClient.interceptors.response as any).handlers[0];
+
+      const requestSpy = jest.spyOn(apiClient, "request").mockResolvedValueOnce({
+        data: { success: true, data: { items: [] } },
+      });
+
+      const getConfig: Record<string, unknown> = {
+        method: "get",
+        url: "/api/v1/trades",
+      };
+      const result = await interceptor.rejected({
+        config: getConfig,
+        response: { status: 503 },
+      });
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+      expect(getConfig._transientRetryCount).toBe(1);
+      expect(result.data.success).toBe(true);
+
+      // POST order must reject immediately without calling apiClient.request
+      requestSpy.mockClear();
+      const postError = {
+        config: { method: "post", url: "/api/v1/orders" },
+        code: "ECONNABORTED",
+      };
+      await expect(interceptor.rejected(postError)).rejects.toBe(postError);
+      expect(requestSpy).not.toHaveBeenCalled();
+
+      // 400 validation error on GET must reject immediately
+      const badReqError = {
+        config: { method: "get", url: "/api/v1/orders" },
+        response: { status: 400 },
+      };
+      await expect(interceptor.rejected(badReqError)).rejects.toBe(badReqError);
+      expect(requestSpy).not.toHaveBeenCalled();
     });
   });
 });

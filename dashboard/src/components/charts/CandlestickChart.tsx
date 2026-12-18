@@ -35,9 +35,16 @@ import {
   INITIAL_CANDLE_LIMITS,
   MarketIndexSymbol,
 } from "../../api/types";
-import { MarketApi } from "../../api/client";
+import {
+  isTransientTransportOrGatewayError,
+  MarketApi,
+} from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
 import { SelectedInstrument } from "../../context/MarketContext";
+import {
+  isBackendUnavailableError,
+  useBackendReadiness,
+} from "../../utils/backendReadiness";
 import {
   computeBackoffDelayMs,
   extractHttpRetryInfo,
@@ -194,7 +201,11 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   onIntervalChange,
   className = "",
 }) => {
-  const { isAuthenticated, token } = useAuth();
+  const { isAuthenticated, token, user } = useAuth();
+  const backendReadiness = useBackendReadiness();
+  const isBackendWaking =
+    backendReadiness.status === "connecting" ||
+    backendReadiness.status === "waking";
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -210,19 +221,31 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollFailCountRef = useRef<number>(0);
   const lastFetchedAtRef = useRef<number>(0);
+  const errorWasTransientRef = useRef<boolean>(false);
+  const prevReadinessStatusRef = useRef(backendReadiness.status);
 
-  // Track auth session generation to discard stale cross-session responses
+  // Key session generation by user ID when available so silent JWT access-token rotations
+  // for the same user do not wipe the chart or discard cached candles, while still isolating
+  // distinct users (and token-only test harnesses where user is omitted).
+  const sessionIdentity = !isAuthenticated
+    ? "anon"
+    : user?.id
+    ? `uid:${user.id}`
+    : `tok:${token || "anon"}`;
+
   const authSessionGenRef = useRef<number>(0);
-  const prevTokenRef = useRef<string | null>(token);
-  if (prevTokenRef.current !== token) {
-    prevTokenRef.current = token;
+  const prevSessionIdentityRef = useRef<string>(sessionIdentity);
+  if (prevSessionIdentityRef.current !== sessionIdentity) {
+    prevSessionIdentityRef.current = sessionIdentity;
     authSessionGenRef.current += 1;
   }
 
   // Track currently loaded candles to allow incremental series updates
   const lastCandlesRef = useRef<CandlestickData<Time>[]>([]);
+  const loadedSeriesKeyRef = useRef<string | null>(null);
 
   const [loading, setLoading] = useState<boolean>(true);
+  const [hasLoadedCandles, setHasLoadedCandles] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [isEmpty, setIsEmpty] = useState<boolean>(false);
@@ -245,7 +268,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     ? canonicalIndexSymbol
     : instrumentId || instrumentSymbol;
   const currentRequestKey = `${instrumentType}:${targetSymbol}:${interval}`;
-  const sessionCacheKey = `${token || "anon"}|${currentRequestKey}`;
+  const sessionCacheKey = `${sessionIdentity}|${currentRequestKey}`;
 
   const activeRequestKeyRef = useRef<string>(currentRequestKey);
   activeRequestKeyRef.current = currentRequestKey;
@@ -336,6 +359,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         setLoading(true);
         setError(null);
         setPollError(null);
+        errorWasTransientRef.current = false;
       }
 
       const thisRequestId = requestIdRef.current;
@@ -421,9 +445,12 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
 
         if (transformed.length === 0 && !useIncrementalPoll) {
           setIsEmpty(true);
+          setHasLoadedCandles(false);
           lastCandlesRef.current = [];
+          loadedSeriesKeyRef.current = sessionCacheKey;
           thisSeries.setData([]);
         } else if (transformed.length > 0) {
+          const hadNoCandles = lastCandlesRef.current.length === 0;
           setIsEmpty(false);
 
           if (useIncrementalPoll) {
@@ -441,12 +468,14 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
             lastCandlesRef.current = merged;
           } else {
             thisSeries.setData(transformed);
-            if (!isPolling) {
+            if (!isPolling || hadNoCandles) {
               chartRef.current?.timeScale().fitContent();
             }
             lastCandlesRef.current = transformed;
           }
 
+          loadedSeriesKeyRef.current = sessionCacheKey;
+          setHasLoadedCandles(true);
           setCachedCandles(sessionCacheKey, lastCandlesRef.current);
 
           const latest = lastCandlesRef.current[lastCandlesRef.current.length - 1];
@@ -456,6 +485,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         }
 
         pollFailCountRef.current = 0;
+        errorWasTransientRef.current = false;
         lastFetchedAtRef.current = Date.now();
         rateLimitCooldowns.clear(CHART_COOLDOWN_KEY);
         setRetryBlockedUntilMs(null);
@@ -476,8 +506,12 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         }
 
         const retryInfo = extractHttpRetryInfo(err, "Failed to fetch market candles");
+        const isTransient =
+          retryInfo.isServerError ||
+          isBackendUnavailableError(err) ||
+          isTransientTransportOrGatewayError(err);
 
-        if (retryInfo.isRateLimited || retryInfo.isServerError) {
+        if (retryInfo.isRateLimited || isTransient) {
           pollFailCountRef.current += 1;
           const backoffMs = computeBackoffDelayMs(pollFailCountRef.current, {
             retryAfterMs: retryInfo.retryAfterMs,
@@ -495,6 +529,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
           // Keep existing loaded chart visible during transient background refresh glitches
           setPollError(retryInfo.message);
         } else {
+          errorWasTransientRef.current = isTransient;
           setError(retryInfo.message);
         }
       } finally {
@@ -707,10 +742,12 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       // Reuse already-loaded history without refetching the entire dataset
       requestIdRef.current += 1;
       lastCandlesRef.current = cached.candles;
+      loadedSeriesKeyRef.current = sessionCacheKey;
       lastFetchedAtRef.current = cached.fetchedAtMs;
       seriesRef.current.setData(cached.candles);
       chartRef.current?.timeScale().fitContent();
       setIsEmpty(false);
+      setHasLoadedCandles(true);
       setError(null);
       setPollError(null);
       setLoading(false);
@@ -726,12 +763,17 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
       const remainingToNextPoll = Math.max(2000, CHART_POLL_INTERVAL_MS - ageMs);
       scheduleNextPoll(remainingToNextPoll);
     } else {
-      // Clear previous instrument's candles to avoid visual leakage while loading new selection
-      lastCandlesRef.current = [];
-      if (seriesRef.current) {
-        seriesRef.current.setData([]);
+      // Clear previous instrument's/session's candles to avoid visual leakage;
+      // preserve candles only when reloading the exact same symbol+timeframe+session.
+      if (loadedSeriesKeyRef.current !== sessionCacheKey) {
+        lastCandlesRef.current = [];
+        loadedSeriesKeyRef.current = null;
+        setHasLoadedCandles(false);
+        if (seriesRef.current) {
+          seriesRef.current.setData([]);
+        }
+        setLegend(null);
       }
-      setLegend(null);
 
       void (async () => {
         const nextDelay = await fetchCandles(false);
@@ -784,6 +826,22 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
     };
   }, [currentRequestKey, sessionCacheKey, isAuthenticated, fetchCandles, clearPollTimer, interval, isIndex]);
 
+  // Automatically recover a chart that failed transiently once backend readiness reports ready
+  useEffect(() => {
+    const prev = prevReadinessStatusRef.current;
+    prevReadinessStatusRef.current = backendReadiness.status;
+    if (
+      backendReadiness.status === "ready" &&
+      (prev === "connecting" || prev === "waking" || prev === "unavailable") &&
+      error !== null &&
+      errorWasTransientRef.current &&
+      !loading &&
+      isAuthenticated
+    ) {
+      void fetchCandles(false);
+    }
+  }, [backendReadiness.status, error, loading, isAuthenticated, fetchCandles]);
+
   const handleFitContent = () => {
     chartRef.current?.timeScale().fitContent();
   };
@@ -832,7 +890,14 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         </div>
 
         <div className="toolbar-right-group">
-          {pollError && (
+          {loading && hasLoadedCandles && (
+            <span className="chart-refreshing-chip" data-testid="chart-refreshing">
+              {isBackendWaking && backendReadiness.message
+                ? backendReadiness.message
+                : "Refreshing..."}
+            </span>
+          )}
+          {pollError && !isBackendWaking && (
             <span
               className="transient-warning-chip"
               title={`Live candle refresh warning: ${pollError}. Showing cached data.`}
@@ -880,16 +945,20 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
           data-testid="candlestick-canvas-container"
         />
 
-        {/* LOADING OVERLAY */}
-        {loading && (
+        {/* LOADING / WAKE-UP OVERLAY (only covers canvas when no candles are displayed yet) */}
+        {((loading && !hasLoadedCandles) || (isBackendWaking && !hasLoadedCandles && isAuthenticated)) && (
           <div className="chart-status-overlay loading-overlay" data-testid="chart-loading">
             <div className="spinner-ring" />
-            <p>Loading {instrumentSymbol} {interval} simulated candles...</p>
+            <p>
+              {isBackendWaking && backendReadiness.message
+                ? backendReadiness.message
+                : `Loading ${instrumentSymbol} ${interval} simulated candles...`}
+            </p>
           </div>
         )}
 
         {/* EMPTY DATA OVERLAY */}
-        {!loading && isEmpty && (
+        {!loading && !isBackendWaking && isEmpty && !hasLoadedCandles && (
           <div className="chart-status-overlay empty-overlay" data-testid="chart-empty">
             <p className="empty-title">No candle data available for this interval yet.</p>
             <p className="empty-sub">
@@ -898,8 +967,8 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
           </div>
         )}
 
-        {/* ERROR OVERLAY */}
-        {!loading && error && (
+        {/* ERROR OVERLAY (shown only after bounded recovery fails and no chart data is visible) */}
+        {!loading && !isBackendWaking && error && !hasLoadedCandles && (
           <div className="chart-status-overlay error-overlay" data-testid="chart-error">
             <WarningAmber sx={{ fontSize: 32, color: "#f23645", mb: 1 }} />
             <p className="error-title">Failed to load chart data</p>

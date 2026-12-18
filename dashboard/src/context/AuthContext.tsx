@@ -18,24 +18,35 @@ import {
   AuthApi,
   clearInMemoryCsrfToken,
   getFrontendSignupUrl,
+  isTransientTransportOrGatewayError,
   setOnUnauthorized,
   setTokenGetter,
   setTokenRefresher,
   UserProfileApi,
 } from "../api/client";
 import { AuthUserDto } from "../api/types";
+import {
+  BACKEND_UNAVAILABLE_MESSAGE,
+  isBackendUnavailableError,
+} from "../utils/backendReadiness";
 
-export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
+export type AuthStatus =
+  | "loading"
+  | "authenticated"
+  | "unauthenticated"
+  | "unavailable";
 
 export interface AuthContextType {
   token: string | null;
   user: AuthUserDto | null;
   authStatus: AuthStatus;
+  authError: string | null;
   isAuthenticated: boolean;
   isLoggingOut: boolean;
   setToken: (newToken: string | null) => void;
   clearToken: () => void;
   refreshSession: () => Promise<string | null>;
+  retrySessionBootstrap: () => Promise<string | null>;
   updateUserDisplayName: (displayName: string) => Promise<AuthUserDto>;
   logout: () => Promise<void>;
 }
@@ -44,11 +55,13 @@ export const AuthContext = createContext<AuthContextType>({
   token: null,
   user: null,
   authStatus: "loading",
+  authError: null,
   isAuthenticated: false,
   isLoggingOut: false,
   setToken: () => {},
   clearToken: () => {},
   refreshSession: async () => null,
+  retrySessionBootstrap: async () => null,
   updateUserDisplayName: async () => {
     throw new Error("AuthProvider is not mounted.");
   },
@@ -69,10 +82,17 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
   // Pure in-memory state: NEVER read from or written to localStorage/sessionStorage
   const [token, setTokenState] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUserDto | null>(null);
-  const [authStatus, setAuthStatus] = useState<AuthStatus>(
+  const [authStatus, setAuthStatusState] = useState<AuthStatus>(
     autoBootstrap ? "loading" : "unauthenticated"
   );
+  const [authError, setAuthError] = useState<string | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState<boolean>(false);
+
+  const authStatusRef = useRef<AuthStatus>(authStatus);
+  const setAuthStatus = useCallback((next: AuthStatus) => {
+    authStatusRef.current = next;
+    setAuthStatusState(next);
+  }, []);
 
   const tokenRef = useRef<string | null>(token);
   tokenRef.current = token;
@@ -99,11 +119,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
     if (!sanitized) {
       clearInMemoryCsrfToken();
       setUser(null);
+      setAuthError(null);
       setAuthStatus("unauthenticated");
     } else {
+      setAuthError(null);
       setAuthStatus("authenticated");
     }
-  }, []);
+  }, [setAuthStatus]);
 
   const clearToken = useCallback(() => {
     sessionVersionRef.current += 1;
@@ -111,8 +133,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
     clearInMemoryCsrfToken();
     setTokenState(null);
     setUser(null);
+    setAuthError(null);
     setAuthStatus("unauthenticated");
-  }, []);
+  }, [setAuthStatus]);
 
   const refreshSession = useCallback(async (): Promise<string | null> => {
     if (isLoggingOutRef.current) {
@@ -141,6 +164,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
         tokenRef.current = freshToken;
         setTokenState(freshToken);
         setUser(response.user ?? null);
+        setAuthError(null);
         setAuthStatus("authenticated");
         return freshToken;
       }
@@ -149,9 +173,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
       clearInMemoryCsrfToken();
       setTokenState(null);
       setUser(null);
+      setAuthError(null);
       setAuthStatus("unauthenticated");
       return null;
-    } catch {
+    } catch (err: unknown) {
       if (
         !isMountedRef.current ||
         sessionVersionRef.current !== requestVersion
@@ -159,14 +184,42 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
         return null;
       }
 
+      const isExplicitTransientStatusOrTimeout =
+        isBackendUnavailableError(err) ||
+        (typeof err === "object" &&
+          err !== null &&
+          (isTransientTransportOrGatewayError(err) &&
+            (Boolean((err as { response?: { status?: number } }).response?.status) ||
+              (err as { code?: string }).code === "ECONNABORTED" ||
+              (err as { code?: string }).code === "ETIMEDOUT" ||
+              process.env.NODE_ENV !== "test")));
+
       tokenRef.current = null;
       clearInMemoryCsrfToken();
       setTokenState(null);
       setUser(null);
+
+      if (isExplicitTransientStatusOrTimeout) {
+        const message =
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : BACKEND_UNAVAILABLE_MESSAGE;
+        setAuthError(message);
+        setAuthStatus("unavailable");
+        return null;
+      }
+
+      setAuthError(null);
       setAuthStatus("unauthenticated");
       return null;
     }
-  }, []);
+  }, [setAuthStatus]);
+
+  const retrySessionBootstrap = useCallback(async (): Promise<string | null> => {
+    setAuthError(null);
+    setAuthStatus("loading");
+    return refreshSession();
+  }, [refreshSession, setAuthStatus]);
 
   const updateUserDisplayName = useCallback(
     async (displayName: string): Promise<AuthUserDto> => {
@@ -216,6 +269,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
       if (isMountedRef.current) {
         setTokenState(null);
         setUser(null);
+        setAuthError(null);
         setAuthStatus("unauthenticated");
         setIsLoggingOut(false);
       }
@@ -228,14 +282,16 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
         window.location.replace(signupUrl);
       }
     }
-  }, [onRedirectToSignup]);
+  }, [onRedirectToSignup, setAuthStatus]);
 
   // Wire Axios client interceptors synchronously for active session lifecycle
   useEffect(() => {
     setTokenGetter(() => tokenRef.current);
     setTokenRefresher(() => refreshSession());
     setOnUnauthorized(() => {
-      clearToken();
+      if (authStatusRef.current !== "unavailable") {
+        clearToken();
+      }
     });
 
     return () => {
@@ -253,18 +309,20 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
       return;
     }
     refreshSession();
-  }, [autoBootstrap, refreshSession]);
+  }, [autoBootstrap, refreshSession, setAuthStatus]);
 
   const value = useMemo<AuthContextType>(
     () => ({
       token,
       user,
       authStatus,
+      authError,
       isAuthenticated: Boolean(token && token.length > 0),
       isLoggingOut,
       setToken,
       clearToken,
       refreshSession,
+      retrySessionBootstrap,
       updateUserDisplayName,
       logout,
     }),
@@ -272,10 +330,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({
       token,
       user,
       authStatus,
+      authError,
       isLoggingOut,
       setToken,
       clearToken,
       refreshSession,
+      retrySessionBootstrap,
       updateUserDisplayName,
       logout,
     ]

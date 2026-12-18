@@ -483,6 +483,10 @@ describe("Task 26 — Trading & Order REST APIs (Real Replica-Set Integration)",
       const listJson = await listRes.json();
       assert.equal(listJson.data.pagination.total, 1);
       assert.equal(listJson.data.items[0]._id, orderId1);
+      assert.equal(listJson.data.items[0].symbol, "WIPRO");
+      assert.equal(listJson.data.items[0].idempotencyKey, undefined);
+      assert.equal(listJson.data.items[0].__v, undefined);
+      assert.equal(listJson.data.items[0].updatedAt, undefined);
 
       // User 1 retrieves own order by ID
       const singleRes = await fetch(`${baseUrl}/api/v1/orders/${orderId1}`, {

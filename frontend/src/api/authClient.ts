@@ -5,11 +5,22 @@
  * NEVER stores tokens in localStorage or sessionStorage.
  */
 
-import axios, { AxiosError, AxiosInstance } from "axios";
+import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from "axios";
+import {
+  configureFrontendBackendReadinessBaseUrl,
+  ensureFrontendBackendReady,
+  FrontendBackendUnavailableError,
+  isFrontendBackendReadyFresh,
+  markFrontendBackendActivity,
+  markFrontendBackendPossiblySleeping,
+  resetFrontendBackendReadinessForTesting,
+} from "./backendReadiness";
 
 export const DEFAULT_API_URL = "http://localhost:5000";
 export const DEFAULT_DASHBOARD_URL = "http://localhost:3001";
 export const AUTH_API_TIMEOUT_MS = 12000;
+export const OTP_REQUEST_TIMEOUT_MS = 25000;
+export const OTP_VERIFY_TIMEOUT_MS = 20000;
 export const DEFAULT_RESEND_COOLDOWN_SECONDS = 60;
 
 export const TERMS_VERSION = "1.0";
@@ -49,6 +60,8 @@ export const dashboardURL = process.env.REACT_APP_DASHBOARD_URL
   ? "/dashboard"
   : DEFAULT_DASHBOARD_URL;
 
+configureFrontendBackendReadinessBaseUrl(apiBaseURL);
+
 export const authHttpClient: AxiosInstance = axios.create({
   baseURL: apiBaseURL,
   timeout: AUTH_API_TIMEOUT_MS,
@@ -57,6 +70,63 @@ export const authHttpClient: AxiosInstance = axios.create({
     "Content-Type": "application/json",
   },
 });
+
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+function isHealthUrl(url: string | undefined): boolean {
+  if (!url) {
+    return false;
+  }
+  const pathname = url.split("?")[0] || "";
+  return pathname === "/health" || pathname.startsWith("/health/");
+}
+
+authHttpClient.interceptors.request.use(
+  (config: InternalAxiosRequestConfig) => {
+    const pathname = (config.url || "").split("?")[0] || "";
+    if (
+      typeof config.timeout !== "number" ||
+      config.timeout === AUTH_API_TIMEOUT_MS
+    ) {
+      if (pathname === "/auth/otp/request") {
+        config.timeout = OTP_REQUEST_TIMEOUT_MS;
+      } else if (pathname === "/auth/otp/verify") {
+        config.timeout = OTP_VERIFY_TIMEOUT_MS;
+      }
+    }
+
+    if (isHealthUrl(config.url) || isFrontendBackendReadyFresh()) {
+      return config;
+    }
+
+    return ensureFrontendBackendReady().then(() => config);
+  },
+  (error: unknown) => Promise.reject(error)
+);
+
+// Never automatically retry POST /auth/otp/request or /auth/otp/verify to prevent duplicate OTPs.
+authHttpClient.interceptors.response.use(
+  (response) => {
+    markFrontendBackendActivity();
+    return response;
+  },
+  (error: unknown) => {
+    if (axios.isAxiosError(error)) {
+      const status = error.response?.status;
+      if (
+        (typeof status === "number" && TRANSIENT_GATEWAY_STATUSES.has(status)) ||
+        error.code === "ECONNABORTED" ||
+        error.code === "ETIMEDOUT" ||
+        !error.response
+      ) {
+        markFrontendBackendPossiblySleeping();
+      } else if (typeof status === "number" && status >= 200 && status < 500) {
+        markFrontendBackendActivity();
+      }
+    }
+    return Promise.reject(error);
+  }
+);
 
 export interface SignupConsentsPayload {
   acceptTerms: boolean;
@@ -139,6 +209,10 @@ export function extractAuthClientError(err: unknown, fallbackMessage: string): A
     return err;
   }
 
+  if (err instanceof FrontendBackendUnavailableError) {
+    return new AuthClientError(err.message, "BACKEND_UNAVAILABLE", 503);
+  }
+
   if (axios.isAxiosError(err)) {
     const axiosErr = err as AxiosError<BackendErrorEnvelope>;
     const status = axiosErr.response?.status;
@@ -154,7 +228,7 @@ export function extractAuthClientError(err: unknown, fallbackMessage: string): A
       );
     }
 
-    if (axiosErr.code === "ECONNABORTED") {
+    if (axiosErr.code === "ECONNABORTED" || axiosErr.code === "ETIMEDOUT") {
       return new AuthClientError(
         "The request timed out. Please check your connection and try again.",
         "REQUEST_TIMEOUT",
@@ -177,24 +251,51 @@ export function extractAuthClientError(err: unknown, fallbackMessage: string): A
   return new AuthClientError(fallbackMessage, "AUTH_REQUEST_FAILED");
 }
 
+const inflightOtpRequests = new Map<string, Promise<OtpRequestResponse>>();
+
+export function resetFrontendAuthClientForTesting(
+  options?: Parameters<typeof resetFrontendBackendReadinessForTesting>[0]
+): void {
+  inflightOtpRequests.clear();
+  resetFrontendBackendReadinessForTesting(options);
+}
+
 export const FrontendAuthApi = {
   /**
    * POST /auth/otp/request
    * Requests a 6-digit single-use verification code sent via Brevo email.
+   * Coalesces duplicate concurrent requests for the same normalized email and never auto-retries.
    */
-  async requestOtp(email: string): Promise<OtpRequestResponse> {
-    try {
-      const response = await authHttpClient.post<OtpRequestResponse>(
-        "/auth/otp/request",
-        { email: email.trim().toLowerCase() }
-      );
-      return response.data;
-    } catch (err: unknown) {
-      throw extractAuthClientError(
-        err,
-        "Unable to send verification code. Please try again."
-      );
+  requestOtp(email: string): Promise<OtpRequestResponse> {
+    const normalizedEmail = email.trim().toLowerCase();
+    const existing = inflightOtpRequests.get(normalizedEmail);
+    if (existing) {
+      return existing;
     }
+
+    const requestPromise = (async (): Promise<OtpRequestResponse> => {
+      try {
+        const response = await authHttpClient.post<OtpRequestResponse>(
+          "/auth/otp/request",
+          { email: normalizedEmail }
+        );
+        return response.data;
+      } catch (err: unknown) {
+        throw extractAuthClientError(
+          err,
+          "Unable to send verification code. Please try again."
+        );
+      }
+    })();
+
+    const trackedPromise = requestPromise.finally(() => {
+      if (inflightOtpRequests.get(normalizedEmail) === trackedPromise) {
+        inflightOtpRequests.delete(normalizedEmail);
+      }
+    });
+
+    inflightOtpRequests.set(normalizedEmail, trackedPromise);
+    return trackedPromise;
   },
 
   /**

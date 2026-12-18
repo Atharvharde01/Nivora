@@ -13,6 +13,7 @@ import ProtectedRoute from "./ProtectedRoute";
 import TopBar from "./TopBar";
 import Dashboard from "./Dashboard";
 import OrderActionWindow from "./OrderActionWindow";
+import { useBackendReadiness } from "../utils/backendReadiness";
 
 export interface HomeProps {
   onRedirectToSignup?: (url: string) => void;
@@ -20,6 +21,7 @@ export interface HomeProps {
 
 const AuthenticatedShell: React.FC = () => {
   const [isWatchlistOpen, setIsWatchlistOpen] = useState<boolean>(false);
+  const readiness = useBackendReadiness();
   const { pathname } = useLocation();
   const previousPathnameRef = useRef<string>(pathname);
 
@@ -30,12 +32,26 @@ const AuthenticatedShell: React.FC = () => {
     }
   }, [pathname]);
 
+  const showWakeBanner =
+    readiness.status === "connecting" || readiness.status === "waking";
+
   return (
     <div className="nivora-shell">
       <TopBar
         isWatchlistOpen={isWatchlistOpen}
         onToggleWatchlist={() => setIsWatchlistOpen((prev) => !prev)}
       />
+      {showWakeBanner && readiness.message && (
+        <div
+          className="backend-status-banner"
+          role="status"
+          aria-live="polite"
+          data-testid="backend-readiness-banner"
+        >
+          <span className="spinner-ring spinner-ring-sm" aria-hidden="true" />
+          <span>{readiness.message}</span>
+        </div>
+      )}
       <Dashboard
         isWatchlistOpen={isWatchlistOpen}
         onCloseWatchlist={() => setIsWatchlistOpen(false)}

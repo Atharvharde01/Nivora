@@ -30,9 +30,16 @@ import {
   DEFAULT_API_URL,
   DEFAULT_DASHBOARD_URL,
   FrontendAuthApi,
+  resetFrontendAuthClientForTesting,
   resolveDashboardUrl,
   resolveFrontendApiBaseUrl,
 } from "../../../api/authClient";
+import {
+  BACKEND_CONNECTING_MESSAGE,
+  BACKEND_WAKING_MESSAGE,
+  ensureFrontendBackendReady,
+  getFrontendBackendReadinessSnapshot,
+} from "../../../api/backendReadiness";
 import {
   maskEmailAddress,
   validateDisplayName,
@@ -451,5 +458,104 @@ describe("Phase 6.5.1 — Cross-Origin Credentialed Auth & Zero document.cookie 
     expect(storageSetSpy).not.toHaveBeenCalled();
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
+  });
+});
+
+describe("Production Performance — Frontend OTP Deduplication & Backend Readiness", () => {
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    resetFrontendAuthClientForTesting();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    resetFrontendAuthClientForTesting();
+    jest.restoreAllMocks();
+  });
+
+  test("coalesces concurrent identical OTP requests and never auto-retries on 503", async () => {
+    let resolvePost!: (value: any) => void;
+    const postSpy = jest.spyOn(authHttpClient, "post").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve;
+        })
+    );
+
+    const p1 = FrontendAuthApi.requestOtp("  Trader@Nivora.IN ");
+    const p2 = FrontendAuthApi.requestOtp("trader@nivora.in");
+    expect(postSpy).toHaveBeenCalledTimes(1);
+
+    resolvePost({
+      data: { success: true, message: "Sent.", resendCooldownSeconds: 60 },
+    });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.success).toBe(true);
+    expect(r2.success).toBe(true);
+
+    // 503 failure must NOT be auto-retried
+    postSpy.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 503, data: {} },
+    });
+    await expect(FrontendAuthApi.requestOtp("trader@nivora.in")).rejects.toBeInstanceOf(
+      AuthClientError
+    );
+    expect(postSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test("waits on single-flight /health/ready and escalates connecting -> waking messages", async () => {
+    jest.useFakeTimers();
+    let now = 5_000;
+    let ready = false;
+    let probeCount = 0;
+
+    resetFrontendAuthClientForTesting({
+      assumeReady: false,
+      nowFn: () => now,
+      wakingThresholdMs: 5_000,
+      initialRetryDelayMs: 2_000,
+      maxRetryDelayMs: 2_000,
+      maxWaitMs: 30_000,
+      probeFn: async (url) => {
+        expect(url).toContain("/health/ready");
+        probeCount += 1;
+        return ready;
+      },
+    });
+
+    const p1 = ensureFrontendBackendReady();
+    const p2 = ensureFrontendBackendReady();
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+    expect(probeCount).toBe(1);
+    expect(getFrontendBackendReadinessSnapshot().message).toBe(
+      BACKEND_CONNECTING_MESSAGE
+    );
+
+    now += 2_000;
+    jest.advanceTimersByTime(2_000);
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+    now += 3_000;
+    jest.advanceTimersByTime(3_000);
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+    expect(getFrontendBackendReadinessSnapshot().message).toBe(
+      BACKEND_WAKING_MESSAGE
+    );
+
+    ready = true;
+    now += 2_000;
+    jest.advanceTimersByTime(2_000);
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+    await Promise.all([p1, p2]);
+    expect(getFrontendBackendReadinessSnapshot().status).toBe("ready");
+    expect(probeCount).toBeGreaterThanOrEqual(3);
   });
 });

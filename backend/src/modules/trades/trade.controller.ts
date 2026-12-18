@@ -4,6 +4,24 @@ import { parsePaginationParams } from "../../shared/validation/validation.middle
 import { TradeModel } from "./trade.model";
 import { ITrade, TRADE_SIDES, TradeSide } from "./trade.types";
 
+const TRADE_LIST_PROJECTION = {
+  _id: 1,
+  orderId: 1,
+  userId: 1,
+  practiceAccountId: 1,
+  instrumentId: 1,
+  symbol: 1,
+  exchange: 1,
+  side: 1,
+  quantity: 1,
+  executionPricePaise: 1,
+  totalValuePaise: 1,
+  costBasisSoldPaise: 1,
+  realizedPnlPaise: 1,
+  executedAt: 1,
+  createdAt: 1,
+} as const;
+
 export class TradeController {
   /**
    * GET /api/v1/trades
@@ -98,6 +116,7 @@ export class TradeController {
 
       const [items, total] = await Promise.all([
         TradeModel.find(filter)
+          .select(TRADE_LIST_PROJECTION)
           .sort({ executedAt: -1, _id: -1 })
           .skip(skip)
           .limit(limit)

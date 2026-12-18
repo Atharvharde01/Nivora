@@ -21,6 +21,7 @@ import {
   PRIVACY_VERSION,
   TERMS_VERSION,
 } from "../../api/authClient";
+import { useFrontendBackendReadiness } from "../../api/backendReadiness";
 
 export type AuthStep = "email" | "otp";
 
@@ -192,6 +193,12 @@ export const EmailOtpAuthFlow: React.FC<EmailOtpAuthFlowProps> = ({
   const [isVerifyingOtp, setIsVerifyingOtp] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const backendReadiness = useFrontendBackendReadiness();
+  const isWaitingForBackend =
+    (isRequestingOtp || isVerifyingOtp) &&
+    (backendReadiness.status === "connecting" ||
+      backendReadiness.status === "waking") &&
+    Boolean(backendReadiness.message);
 
   // Synchronous submission locks prevent accidental duplicate requests
   const isRequestingRef = useRef<boolean>(false);
@@ -435,7 +442,18 @@ export const EmailOtpAuthFlow: React.FC<EmailOtpAuthFlowProps> = ({
           </button>
         </p>
 
-        {statusMessage && !errorMessage && (
+        {isWaitingForBackend && (
+          <div
+            className="nivora-auth-alert nivora-auth-alert-info"
+            role="status"
+            aria-live="polite"
+            data-testid="backend-readiness-status"
+          >
+            {backendReadiness.message}
+          </div>
+        )}
+
+        {statusMessage && !errorMessage && !isWaitingForBackend && (
           <div className="nivora-auth-alert nivora-auth-alert-success" role="status">
             {statusMessage}
           </div>
@@ -521,6 +539,17 @@ export const EmailOtpAuthFlow: React.FC<EmailOtpAuthFlowProps> = ({
       <p className="nivora-auth-subtext">
         Create a new NIVORA account or sign in with your email OTP.
       </p>
+
+      {isWaitingForBackend && (
+        <div
+          className="nivora-auth-alert nivora-auth-alert-info"
+          role="status"
+          aria-live="polite"
+          data-testid="backend-readiness-status"
+        >
+          {backendReadiness.message}
+        </div>
+      )}
 
       {errorMessage && (
         <div className="nivora-auth-alert nivora-auth-alert-error" role="alert">
