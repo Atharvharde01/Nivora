@@ -8,7 +8,7 @@ import yaml from "yaml";
 
 const REPO_ROOT = path.resolve(process.cwd(), "..");
 const WORKFLOWS_DIR = path.join(REPO_ROOT, ".github", "workflows");
-const DEPLOY_DOCS_DIR = path.join(REPO_ROOT, "docs", "deployment");
+const CI_SCRIPTS_DIR = path.join(REPO_ROOT, ".github", "scripts");
 
 const EXPECTED_WORKFLOWS = [
   "ci.yml",
@@ -17,19 +17,9 @@ const EXPECTED_WORKFLOWS = [
   "production-deploy.yml",
 ] as const;
 
-const EXPECTED_DOCS = [
-  "CI_CD_ARCHITECTURE.md",
-  "ENVIRONMENT_MATRIX.md",
-  "GITHUB_ACTIONS_SETUP.md",
-  "RENDER_SETUP.md",
-  "VERCEL_SETUP.md",
-  "MONGODB_ATLAS_SETUP.md",
-  "SECRETS_CONFIGURATION.md",
-  "STAGING_DEPLOYMENT.md",
-  "PRODUCTION_DEPLOYMENT.md",
-  "ROLLBACK.md",
-  "POST_DEPLOYMENT_CHECKLIST.md",
-  "render.blueprint.example.yaml",
+const EXPECTED_CI_SCRIPTS = [
+  "ci-dependency-audit.mjs",
+  "deployment-smoke-test.mjs",
 ] as const;
 
 describe("Phase 6.5 — CI/CD Workflows, Security Gates & Deployment Config Audit", () => {
@@ -214,29 +204,50 @@ describe("Phase 6.5 — CI/CD Workflows, Security Gates & Deployment Config Audi
     assert.ok(headerKeys.has("Referrer-Policy"));
   });
 
-  it("verifies all deployment runbooks and blueprint template exist without leaking live credentials", () => {
+  it("verifies tracked CI/CD workflows, helper scripts, and vercel.json exist without leaking live credentials", () => {
     const secretPattern =
       /mongodb\+srv:\/\/[^<\s]+:[^<\s]+@|xkeysib-[a-zA-Z0-9]{20,}|BEGIN [A-Z ]*PRIVATE KEY/;
 
-    for (const docName of EXPECTED_DOCS) {
-      const docPath = path.join(DEPLOY_DOCS_DIR, docName);
-      assert.ok(fs.existsSync(docPath), `Missing deployment doc: ${docName}`);
-      const content = fs.readFileSync(docPath, "utf8");
-      assert.ok(content.trim().length > 200, `${docName} appears unexpectedly empty`);
+    const filesToScan = [
+      ...EXPECTED_WORKFLOWS.map((name) => ({
+        label: `.github/workflows/${name}`,
+        fullPath: path.join(WORKFLOWS_DIR, name),
+      })),
+      ...EXPECTED_CI_SCRIPTS.map((name) => ({
+        label: `.github/scripts/${name}`,
+        fullPath: path.join(CI_SCRIPTS_DIR, name),
+      })),
+      {
+        label: "vercel.json",
+        fullPath: path.join(REPO_ROOT, "vercel.json"),
+      },
+    ];
+
+    for (const file of filesToScan) {
+      assert.ok(fs.existsSync(file.fullPath), `Missing CI/CD file: ${file.label}`);
+      const content = fs.readFileSync(file.fullPath, "utf8");
+      assert.ok(content.trim().length > 100, `${file.label} appears unexpectedly empty`);
       assert.ok(
         !secretPattern.test(content),
-        `Potential real credential found in docs/deployment/${docName}`
+        `Potential real credential found in ${file.label}`
       );
-      if (docName.endsWith(".yaml")) {
-        const parsed = yaml.parse(content);
-        assert.ok(parsed && Array.isArray(parsed.services));
-      }
+    }
+
+    // Ensure workflows only invoke tracked .github/scripts/* helpers, never local-only scripts/*
+    for (const workflowName of EXPECTED_WORKFLOWS) {
+      const content = fs.readFileSync(path.join(WORKFLOWS_DIR, workflowName), "utf8");
+      assert.ok(
+        !/(?<!\.github\/)scripts\/(?:ci-dependency-audit|deployment-smoke-test)\.mjs/.test(
+          content
+        ),
+        `${workflowName} must reference .github/scripts/* instead of local-only scripts/*`
+      );
     }
   });
 
   it("verifies deployment-smoke-test.mjs fails closed on unhealthy /health/ready or missing SPA routes", async () => {
     const smokeModuleUrl = pathToFileURL(
-      path.join(REPO_ROOT, "scripts", "deployment-smoke-test.mjs")
+      path.join(CI_SCRIPTS_DIR, "deployment-smoke-test.mjs")
     ).href;
     const { runDeploymentSmokeTests } = await import(smokeModuleUrl);
 
@@ -288,7 +299,7 @@ describe("Phase 6.5 — CI/CD Workflows, Security Gates & Deployment Config Audi
     }
 
     const smokeModuleUrl = pathToFileURL(
-      path.join(REPO_ROOT, "scripts", "deployment-smoke-test.mjs")
+      path.join(CI_SCRIPTS_DIR, "deployment-smoke-test.mjs")
     ).href;
     const { runDeploymentSmokeTests } = await import(smokeModuleUrl);
 

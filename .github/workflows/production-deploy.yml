@@ -137,4 +137,4 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          node scripts/deployment-smoke-test.mjs
+          node .github/scripts/deployment-smoke-test.mjs

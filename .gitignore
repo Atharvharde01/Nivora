@@ -63,3 +63,7 @@ Thumbs.db
 # ==========================================
 scratch/
 nivora_docs_package/
+
+# Local-only deployment documentation and scripts
+/docs/deployment/
+/scripts/

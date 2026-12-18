@@ -54,7 +54,7 @@ jobs:
         env:
           AUDIT_APP: ${{ matrix.app }}
           AUDIT_OUTPUT_DIR: audit-reports/${{ matrix.app }}
-        run: node scripts/ci-dependency-audit.mjs
+        run: node .github/scripts/ci-dependency-audit.mjs
 
       - name: Upload audit JSON artifacts
         if: always()
