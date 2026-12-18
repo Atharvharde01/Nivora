@@ -176,9 +176,26 @@ describe("Phase 6.5 — CI/CD Workflows, Security Gates & Deployment Config Audi
       assert.equal(svc.outputDirectory, "build");
       assert.ok(
         Array.isArray(svc.rewrites) &&
-          svc.rewrites.some((r: any) => r.source === "/(.*)" && r.destination === "/index.html"),
+          svc.rewrites.some((r: any) => r.destination === "/index.html"),
         `services.${svcName} must configure SPA fallback rewrite to /index.html`
       );
+      if (svcName === "dashboard") {
+        const sources = svc.rewrites.map((r: any) => r.source);
+        const fallbackIdx = svc.rewrites.findIndex((r: any) => r.destination === "/index.html");
+        for (const assetSrc of [
+          "/dashboard/static/:path*",
+          "/dashboard/asset-manifest.json",
+          "/dashboard/nivora-logo.svg",
+          "/dashboard/logo.png",
+          "/dashboard/robots.txt",
+        ]) {
+          const idx = sources.indexOf(assetSrc);
+          assert.ok(
+            idx !== -1 && idx < fallbackIdx,
+            `services.dashboard must rewrite ${assetSrc} before the SPA fallback`
+          );
+        }
+      }
       assert.ok(
         !fs.existsSync(path.join(REPO_ROOT, svcName, "vercel.json")),
         `Remove standalone ${svcName}/vercel.json to prevent conflict with root Vercel Services`

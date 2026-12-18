@@ -38,7 +38,27 @@
       ],
       "rewrites": [
         {
-          "source": "/(.*)",
+          "source": "/dashboard/static/:path*",
+          "destination": "/static/:path*"
+        },
+        {
+          "source": "/dashboard/asset-manifest.json",
+          "destination": "/asset-manifest.json"
+        },
+        {
+          "source": "/dashboard/nivora-logo.svg",
+          "destination": "/nivora-logo.svg"
+        },
+        {
+          "source": "/dashboard/logo.png",
+          "destination": "/logo.png"
+        },
+        {
+          "source": "/dashboard/robots.txt",
+          "destination": "/robots.txt"
+        },
+        {
+          "source": "/((?!dashboard/static/|static/).*)",
           "destination": "/index.html"
         }
       ]
@@ -114,15 +134,13 @@
     {
       "source": "/dashboard",
       "destination": {
-        "service": "dashboard",
-        "path": "/"
+        "service": "dashboard"
       }
     },
     {
       "source": "/dashboard/:path*",
       "destination": {
-        "service": "dashboard",
-        "path": "/:path*"
+        "service": "dashboard"
       }
     },
     {

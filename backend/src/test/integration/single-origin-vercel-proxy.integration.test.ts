@@ -131,6 +131,12 @@ function matchVercelRewrite(
   if (rule.source === "/(.*)") {
     return { destination: rule.destination, rest: pathname.replace(/^\/+/, "") };
   }
+  if (rule.source === "/((?!dashboard/static/|static/).*)") {
+    if (pathname.startsWith("/dashboard/static/") || pathname.startsWith("/static/")) {
+      return null;
+    }
+    return { destination: rule.destination, rest: pathname.replace(/^\/+/, "") };
+  }
   if (rule.source.endsWith("/:path*")) {
     const base = rule.source.slice(0, -"/:path*".length);
     if (pathname === base || pathname.startsWith(`${base}/`)) {
@@ -170,6 +176,8 @@ function contentTypeForFile(filePath: string): string {
       return "application/json; charset=utf-8";
     case ".png":
       return "image/png";
+    case ".txt":
+      return "text/plain; charset=utf-8";
     default:
       return "application/octet-stream";
   }
@@ -410,9 +418,12 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
             for (const svcRule of svc.rewrites || []) {
               const svcMatch = matchVercelRewrite(svcRule, lookupPath);
               if (svcMatch && typeof svcMatch.destination === "string") {
-                resolvedServicePath = svcMatch.destination;
-                resolvedFile = tryStatic(svcMatch.destination);
-                break;
+                const candidate = tryStatic(svcMatch.destination);
+                if (candidate) {
+                  resolvedServicePath = svcMatch.destination;
+                  resolvedFile = candidate;
+                  break;
+                }
               }
             }
           }
@@ -502,7 +513,12 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
     assert.equal(vercelConfig.services.dashboard.outputDirectory, "build");
     assert.equal(vercelConfig.services.dashboard.bindings, undefined);
     assert.deepEqual(vercelConfig.services.dashboard.rewrites, [
-      { source: "/(.*)", destination: "/index.html" },
+      { source: "/dashboard/static/:path*", destination: "/static/:path*" },
+      { source: "/dashboard/asset-manifest.json", destination: "/asset-manifest.json" },
+      { source: "/dashboard/nivora-logo.svg", destination: "/nivora-logo.svg" },
+      { source: "/dashboard/logo.png", destination: "/logo.png" },
+      { source: "/dashboard/robots.txt", destination: "/robots.txt" },
+      { source: "/((?!dashboard/static/|static/).*)", destination: "/index.html" },
     ]);
 
     assert.equal(vercelConfig.cleanUrls, false);
@@ -527,11 +543,11 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
       },
       {
         source: "/dashboard",
-        destination: { service: "dashboard", path: "/" },
+        destination: { service: "dashboard" },
       },
       {
         source: "/dashboard/:path*",
-        destination: { service: "dashboard", path: "/:path*" },
+        destination: { service: "dashboard" },
       },
       {
         source: "/(.*)",
@@ -1001,9 +1017,25 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
       assert.match(res.headers.get("cache-control") || "", /immutable/i);
     }
 
-    const logoRes = await fetch(`${proxyBaseUrl}/dashboard/nivora-logo.svg`);
-    assert.equal(logoRes.status, 200);
-    assert.match(logoRes.headers.get("content-type") || "", /image\/svg\+xml/i);
+    const dbCss = expectedDbHtml.match(/<link[^>]+href="([^"]*\/dashboard\/static\/css\/main\.[^"]+\.css)"/i)?.[1];
+    assert.ok(dbCss, "Missing dashboard main CSS link tag in dashboard/build/index.html");
+    const dbCssRes = await fetch(`${proxyBaseUrl}${dbCss}`);
+    assert.equal(dbCssRes.status, 200);
+    assert.match(dbCssRes.headers.get("content-type") || "", /text\/css/i);
+
+    for (const [pubPath, expectedType] of [
+      ["/dashboard/nivora-logo.svg", /image\/svg\+xml/i],
+      ["/dashboard/logo.png", /image\/png/i],
+      ["/dashboard/asset-manifest.json", /application\/json/i],
+      ["/dashboard/robots.txt", /text\/plain/i],
+    ] as const) {
+      const pubRes = await fetch(`${proxyBaseUrl}${pubPath}`);
+      assert.equal(pubRes.status, 200, `Expected 200 for ${pubPath}`);
+      assert.match(pubRes.headers.get("content-type") || "", expectedType);
+    }
+
+    const missingJsRes = await fetch(`${proxyBaseUrl}/dashboard/static/js/does-not-exist.js`);
+    assert.equal(missingJsRes.status, 404, "Missing dashboard JS asset must not fall back to index.html");
 
     // Scan every compiled text artifact (excluding source maps) in both builds for forbidden URLs/secrets
     for (const buildDir of [FRONTEND_BUILD_DIR, DASHBOARD_BUILD_DIR]) {

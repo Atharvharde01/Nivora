@@ -38,11 +38,11 @@ Top-level `rewrites` are evaluated in strict order (routing into a service is fi
 2. `/api/:path*` -> `https://nivora-3it1.onrender.com/api/:path*`
 3. `/health` -> `https://nivora-3it1.onrender.com/health`
 4. `/health/:path*` -> `https://nivora-3it1.onrender.com/health/:path*`
-5. `/dashboard` -> `{ "service": "dashboard", "path": "/" }`
-6. `/dashboard/:path*` -> `{ "service": "dashboard", "path": "/:path*" }`
+5. `/dashboard` -> `{ "service": "dashboard" }`
+6. `/dashboard/:path*` -> `{ "service": "dashboard" }`
 7. `/(.*)` -> `{ "service": "frontend" }`
 
-Why `dashboard` uses `destination.path`: Vercel Services forwards the original request path by default, while Create React App emits assets under `dashboard/build/static/` (not `dashboard/build/dashboard/static/`) when `PUBLIC_URL=/dashboard`. Mapping `destination.path` to `/:path*` selects `dashboard/build/static/...` for `/dashboard/static/...` and lets `dashboard`'s service-scoped `/(.*) -> /index.html` serve the SPA shell on deep links and refreshes (`/dashboard/markets`, `/orders`, `/trades`, `/holdings`, `/positions`, `/funds`, `/apps`), while the browser URL remains `/dashboard/...` for React Router's `basename="/dashboard"`.
+How `dashboard` resolves `/dashboard/*` assets: Vercel Services forwards the original request path (`/dashboard/...`), while Create React App emits assets under `dashboard/build/static/` (and public files at `dashboard/build/`) when `PUBLIC_URL=/dashboard`. `services.dashboard.rewrites` maps the existing asset paths (`/dashboard/static/:path*`, `/dashboard/asset-manifest.json`, `/dashboard/nivora-logo.svg`, `/dashboard/logo.png`, `/dashboard/robots.txt`) to `/static/:path*` and `/...` **before** the SPA fallback `/((?!dashboard/static/|static/).*) -> /index.html`. That serves compiled JS/CSS/images directly, avoids serving HTML on missing `/dashboard/static/*` assets, and keeps the browser URL under `/dashboard/...` for React Router's `basename="/dashboard"`.
 
 ---
 
