@@ -85,21 +85,22 @@ function createCanceledError(): Error {
   return err;
 }
 
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) {
-    return Promise.reject(createCanceledError());
+    return Promise.resolve(false);
   }
   if (ms <= 0) {
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<boolean>((resolve) => {
     const onAbort = () => {
       clearTimeout(timer);
-      reject(createCanceledError());
+      signal.removeEventListener("abort", onAbort);
+      resolve(false);
     };
     const timer = setTimeout(() => {
       signal.removeEventListener("abort", onAbort);
-      resolve();
+      resolve(true);
     }, ms);
     signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -162,6 +163,37 @@ export interface BackendReadinessResetOptions {
   idleTtlMs?: number;
 }
 
+interface ReadinessWaiter {
+  onReady: () => void;
+  onError: (err: Error) => void;
+  onReset: () => void;
+}
+
+interface ActiveReadinessRun {
+  readonly id: number;
+  readonly controller: AbortController;
+  wakingTimer: ReturnType<typeof setTimeout> | null;
+  canceledByReset: boolean;
+  settled: boolean;
+  readonly waiters: Set<ReadinessWaiter>;
+}
+
+interface ReadinessRunConfig {
+  readonly url: string;
+  readonly probeFn: BackendReadinessProbeFn;
+  readonly nowFn: () => number;
+  readonly maxWaitMs: number;
+  readonly probeTimeoutMs: number;
+  readonly wakingThresholdMs: number;
+  readonly initialRetryDelayMs: number;
+  readonly maxRetryDelayMs: number;
+}
+
+interface ProbeOutcome {
+  readonly ready: boolean;
+  readonly aborted: boolean;
+}
+
 export class BackendReadinessController {
   private readonly getBaseUrl: () => string;
   private probeFn: BackendReadinessProbeFn;
@@ -178,10 +210,8 @@ export class BackendReadinessController {
   private snapshot: BackendReadinessSnapshot;
   private readonly listeners = new Set<BackendReadinessListener>();
 
-  private inFlightPromise: Promise<void> | null = null;
-  private sharedController: AbortController | null = null;
-  private wakingTimer: ReturnType<typeof setTimeout> | null = null;
-  private waiters = 0;
+  private activeRun: ActiveReadinessRun | null = null;
+  private runSequence = 0;
 
   constructor(options: BackendReadinessControllerOptions) {
     this.getBaseUrl = options.getBaseUrl;
@@ -233,11 +263,38 @@ export class BackendReadinessController {
     });
   }
 
-  private clearWakingTimer(): void {
-    if (this.wakingTimer !== null) {
-      clearTimeout(this.wakingTimer);
-      this.wakingTimer = null;
+  private clearRunWakingTimer(run: ActiveReadinessRun): void {
+    if (run.wakingTimer !== null) {
+      clearTimeout(run.wakingTimer);
+      run.wakingTimer = null;
     }
+  }
+
+  private isCurrentRun(run: ActiveReadinessRun): boolean {
+    return (
+      this.activeRun === run &&
+      !run.settled &&
+      !run.canceledByReset &&
+      !run.controller.signal.aborted
+    );
+  }
+
+  private drainWaiters(
+    run: ActiveReadinessRun,
+    notify: (waiter: ReadinessWaiter) => void
+  ): void {
+    if (run.waiters.size === 0) {
+      return;
+    }
+    const waiters = Array.from(run.waiters);
+    run.waiters.clear();
+    waiters.forEach((waiter) => {
+      try {
+        notify(waiter);
+      } catch {
+        // Isolate waiter callback errors from sibling waiters
+      }
+    });
   }
 
   private resolveReadinessUrl(): string {
@@ -297,7 +354,7 @@ export class BackendReadinessController {
    * or gateway error (502/503/504) so the next request confirms backend readiness.
    */
   public markPossiblySleeping(): void {
-    if (this.assumeReady || this.inFlightPromise) {
+    if (this.assumeReady || this.activeRun) {
       return;
     }
     if (this.snapshot.lastReadyAtMs === null && this.snapshot.status === "idle") {
@@ -313,11 +370,11 @@ export class BackendReadinessController {
   }
 
   private async runProbeOnce(
-    url: string,
+    config: ReadinessRunConfig,
     parentSignal: AbortSignal
-  ): Promise<boolean> {
+  ): Promise<ProbeOutcome> {
     if (parentSignal.aborted) {
-      throw createCanceledError();
+      return { ready: false, aborted: true };
     }
 
     const probeController = new AbortController();
@@ -326,119 +383,119 @@ export class BackendReadinessController {
 
     const timeoutTimer = setTimeout(() => {
       probeController.abort();
-    }, this.probeTimeoutMs);
+    }, config.probeTimeoutMs);
 
     try {
-      return await this.probeFn(url, probeController.signal);
+      const ready = await config.probeFn(config.url, probeController.signal);
+      if (parentSignal.aborted) {
+        return { ready: false, aborted: true };
+      }
+      return { ready: Boolean(ready), aborted: false };
     } catch {
       if (parentSignal.aborted) {
-        throw createCanceledError();
+        return { ready: false, aborted: true };
       }
-      return false;
+      return { ready: false, aborted: false };
     } finally {
       clearTimeout(timeoutTimer);
       parentSignal.removeEventListener("abort", onParentAbort);
     }
   }
 
-  private startSharedReadinessLoop(): Promise<void> {
-    const controller = new AbortController();
-    this.sharedController = controller;
-    const startedAtMs = this.nowFn();
-    const deadlineMs = startedAtMs + this.maxWaitMs;
-    const url = this.resolveReadinessUrl();
+  private async runReadinessLoop(
+    run: ActiveReadinessRun,
+    config: ReadinessRunConfig,
+    startedAtMs: number
+  ): Promise<void> {
+    const deadlineMs = startedAtMs + config.maxWaitMs;
+    let attempts = 0;
+    let retryDelayMs = config.initialRetryDelayMs;
 
-    this.emit({
-      status: "connecting",
-      message: BACKEND_CONNECTING_MESSAGE,
-      startedAtMs,
-      lastReadyAtMs: null,
-      attempts: 0,
-    });
+    try {
+      while (this.isCurrentRun(run)) {
+        attempts += 1;
+        const elapsed = config.nowFn() - startedAtMs;
+        const shouldBeWaking = elapsed >= config.wakingThresholdMs;
+        const targetStatus: BackendReadinessStatus = shouldBeWaking
+          ? "waking"
+          : "connecting";
+        const targetMessage = shouldBeWaking
+          ? BACKEND_WAKING_MESSAGE
+          : BACKEND_CONNECTING_MESSAGE;
 
-    this.clearWakingTimer();
-    this.wakingTimer = setTimeout(() => {
-      if (
-        this.sharedController === controller &&
-        !controller.signal.aborted &&
-        this.snapshot.status === "connecting"
-      ) {
-        this.emit({
-          ...this.snapshot,
-          status: "waking",
-          message: BACKEND_WAKING_MESSAGE,
-        });
-      }
-    }, this.wakingThresholdMs);
-
-    const loopPromise = (async (): Promise<void> => {
-      let attempts = 0;
-      let retryDelayMs = this.initialRetryDelayMs;
-
-      try {
-        while (!controller.signal.aborted) {
-          attempts += 1;
-          const elapsed = this.nowFn() - startedAtMs;
-          const shouldBeWaking = elapsed >= this.wakingThresholdMs;
-          const targetStatus: BackendReadinessStatus = shouldBeWaking
-            ? "waking"
-            : "connecting";
-          const targetMessage = shouldBeWaking
-            ? BACKEND_WAKING_MESSAGE
-            : BACKEND_CONNECTING_MESSAGE;
-
-          if (
-            this.snapshot.status !== targetStatus ||
-            this.snapshot.attempts !== attempts
-          ) {
-            this.emit({
-              status: targetStatus,
-              message: targetMessage,
-              startedAtMs,
-              lastReadyAtMs: null,
-              attempts,
-            });
-          }
-
-          const isReady = await this.runProbeOnce(url, controller.signal);
-          if (controller.signal.aborted) {
-            throw createCanceledError();
-          }
-
-          if (isReady) {
-            this.emit({
-              status: "ready",
-              message: null,
-              startedAtMs: null,
-              lastReadyAtMs: this.nowFn(),
-              attempts: 0,
-            });
-            return;
-          }
-
-          const remainingMs = deadlineMs - this.nowFn();
-          if (remainingMs <= 0) {
-            this.emit({
-              status: "unavailable",
-              message: BACKEND_UNAVAILABLE_MESSAGE,
-              startedAtMs,
-              lastReadyAtMs: null,
-              attempts,
-            });
-            throw new BackendUnavailableError(BACKEND_UNAVAILABLE_MESSAGE);
-          }
-
-          const waitMs = Math.min(retryDelayMs, remainingMs);
-          await sleepAbortable(waitMs, controller.signal);
-          retryDelayMs = Math.min(
-            this.maxRetryDelayMs,
-            Math.round(retryDelayMs * 1.5)
-          );
+        if (
+          this.snapshot.status !== targetStatus ||
+          this.snapshot.attempts !== attempts
+        ) {
+          this.emit({
+            status: targetStatus,
+            message: targetMessage,
+            startedAtMs,
+            lastReadyAtMs: null,
+            attempts,
+          });
         }
 
-        throw createCanceledError();
-      } catch (err) {
-        if (controller.signal.aborted && this.snapshot.status !== "ready") {
+        if (!this.isCurrentRun(run)) {
+          break;
+        }
+
+        const outcome = await this.runProbeOnce(config, run.controller.signal);
+        if (outcome.aborted || !this.isCurrentRun(run)) {
+          break;
+        }
+
+        if (outcome.ready) {
+          this.clearRunWakingTimer(run);
+          run.settled = true;
+          this.activeRun = null;
+          this.emit({
+            status: "ready",
+            message: null,
+            startedAtMs: null,
+            lastReadyAtMs: config.nowFn(),
+            attempts: 0,
+          });
+          this.drainWaiters(run, (waiter) => waiter.onReady());
+          return;
+        }
+
+        const remainingMs = deadlineMs - config.nowFn();
+        if (remainingMs <= 0) {
+          this.clearRunWakingTimer(run);
+          run.settled = true;
+          this.activeRun = null;
+          const unavailableError = new BackendUnavailableError(
+            BACKEND_UNAVAILABLE_MESSAGE
+          );
+          this.emit({
+            status: "unavailable",
+            message: BACKEND_UNAVAILABLE_MESSAGE,
+            startedAtMs,
+            lastReadyAtMs: null,
+            attempts,
+          });
+          this.drainWaiters(run, (waiter) => waiter.onError(unavailableError));
+          return;
+        }
+
+        const waitMs = Math.min(retryDelayMs, remainingMs);
+        const slept = await sleepAbortable(waitMs, run.controller.signal);
+        if (!slept || !this.isCurrentRun(run)) {
+          break;
+        }
+
+        retryDelayMs = Math.min(
+          config.maxRetryDelayMs,
+          Math.round(retryDelayMs * 1.5)
+        );
+      }
+
+      if (this.activeRun === run && !run.canceledByReset && !run.settled) {
+        this.clearRunWakingTimer(run);
+        run.settled = true;
+        this.activeRun = null;
+        if (this.snapshot.status !== "ready") {
           this.emit({
             status: "idle",
             message: null,
@@ -447,26 +504,89 @@ export class BackendReadinessController {
             attempts: 0,
           });
         }
-        throw err;
-      } finally {
-        this.clearWakingTimer();
-        if (this.sharedController === controller) {
-          this.sharedController = null;
-          this.inFlightPromise = null;
-        }
+        this.drainWaiters(run, (waiter) =>
+          waiter.onError(createCanceledError())
+        );
+      } else if (run.canceledByReset) {
+        this.drainWaiters(run, (waiter) => waiter.onReset());
       }
-    })();
+    } catch (err) {
+      if (this.activeRun === run && !run.canceledByReset && !run.settled) {
+        this.clearRunWakingTimer(run);
+        run.settled = true;
+        this.activeRun = null;
+        const normalizedError =
+          err instanceof Error ? err : new Error(String(err));
+        this.emit({
+          status: "unavailable",
+          message: BACKEND_UNAVAILABLE_MESSAGE,
+          startedAtMs,
+          lastReadyAtMs: null,
+          attempts,
+        });
+        this.drainWaiters(run, (waiter) => waiter.onError(normalizedError));
+      } else if (run.canceledByReset) {
+        this.drainWaiters(run, (waiter) => waiter.onReset());
+      }
+    } finally {
+      this.clearRunWakingTimer(run);
+      if (this.activeRun === run) {
+        this.activeRun = null;
+      }
+    }
+  }
 
-    // Prevent unhandled rejection when all waiters abort before the loop settles
-    loopPromise.catch(() => {});
+  private startSharedReadinessLoop(): ActiveReadinessRun {
+    const config: ReadinessRunConfig = {
+      url: this.resolveReadinessUrl(),
+      probeFn: this.probeFn,
+      nowFn: this.nowFn,
+      maxWaitMs: this.maxWaitMs,
+      probeTimeoutMs: this.probeTimeoutMs,
+      wakingThresholdMs: this.wakingThresholdMs,
+      initialRetryDelayMs: this.initialRetryDelayMs,
+      maxRetryDelayMs: this.maxRetryDelayMs,
+    };
 
-    this.inFlightPromise = loopPromise;
-    return loopPromise;
+    const run: ActiveReadinessRun = {
+      id: (this.runSequence += 1),
+      controller: new AbortController(),
+      wakingTimer: null,
+      canceledByReset: false,
+      settled: false,
+      waiters: new Set<ReadinessWaiter>(),
+    };
+    this.activeRun = run;
+
+    const startedAtMs = config.nowFn();
+    this.emit({
+      status: "connecting",
+      message: BACKEND_CONNECTING_MESSAGE,
+      startedAtMs,
+      lastReadyAtMs: null,
+      attempts: 0,
+    });
+
+    if (this.isCurrentRun(run)) {
+      run.wakingTimer = setTimeout(() => {
+        if (this.isCurrentRun(run) && this.snapshot.status === "connecting") {
+          this.emit({
+            ...this.snapshot,
+            status: "waking",
+            message: BACKEND_WAKING_MESSAGE,
+          });
+        }
+      }, config.wakingThresholdMs);
+
+      void this.runReadinessLoop(run, config, startedAtMs).catch(() => {});
+    }
+
+    return run;
   }
 
   /**
    * Ensures the backend reports HTTP 200 and `database: "connected"` before sending
-   * a business API request. Concurrent callers share one in-flight readiness promise.
+   * a business API request. Concurrent callers share one in-flight readiness loop.
    */
   public ensureReady(options?: {
     signal?: AbortSignal;
@@ -485,71 +605,105 @@ export class BackendReadinessController {
       this.assumeReady = false;
     }
 
-    const sharedPromise =
-      this.inFlightPromise ?? this.startSharedReadinessLoop();
-
-    this.waiters += 1;
-
-    if (!callerSignal) {
-      return sharedPromise.finally(() => {
-        this.waiters = Math.max(0, this.waiters - 1);
-      });
+    const run = this.activeRun ?? this.startSharedReadinessLoop();
+    if (!this.isCurrentRun(run)) {
+      if (run.canceledByReset) {
+        return new Promise<void>(() => {});
+      }
+      if (this.isRecentlyReady()) {
+        return Promise.resolve();
+      }
+      return Promise.reject(createCanceledError());
     }
 
     return new Promise<void>((resolve, reject) => {
       let settled = false;
 
-      const cleanup = () => {
-        callerSignal.removeEventListener("abort", onAbort);
-      };
-
-      const onAbort = () => {
+      const onCallerAbort = () => {
         if (settled) {
           return;
         }
         settled = true;
         cleanup();
-        this.waiters = Math.max(0, this.waiters - 1);
-        if (this.waiters === 0 && this.inFlightPromise === sharedPromise) {
-          this.sharedController?.abort();
-          this.inFlightPromise = null;
+        if (
+          run.waiters.size === 0 &&
+          this.activeRun === run &&
+          !run.canceledByReset &&
+          !run.settled
+        ) {
+          this.clearRunWakingTimer(run);
+          run.settled = true;
+          this.activeRun = null;
+          run.controller.abort();
+          if (
+            this.activeRun === null &&
+            this.runSequence === run.id &&
+            this.snapshot.status !== "ready"
+          ) {
+            this.emit({
+              status: "idle",
+              message: null,
+              startedAtMs: null,
+              lastReadyAtMs: null,
+              attempts: 0,
+            });
+          }
         }
         reject(createCanceledError());
       };
 
-      callerSignal.addEventListener("abort", onAbort, { once: true });
-
-      sharedPromise.then(
-        () => {
+      const waiter: ReadinessWaiter = {
+        onReady: () => {
           if (settled) {
             return;
           }
           settled = true;
           cleanup();
-          this.waiters = Math.max(0, this.waiters - 1);
           resolve();
         },
-        (err) => {
+        onError: (err: Error) => {
           if (settled) {
             return;
           }
           settled = true;
           cleanup();
-          this.waiters = Math.max(0, this.waiters - 1);
           reject(err);
+        },
+        onReset: () => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          // Detach listeners without resolving (which would falsely report readiness)
+          // or rejecting (which would emit unhandled rejections during reset teardown).
+          cleanup();
+        },
+      };
+
+      const cleanup = () => {
+        run.waiters.delete(waiter);
+        if (callerSignal) {
+          callerSignal.removeEventListener("abort", onCallerAbort);
         }
-      );
+      };
+
+      run.waiters.add(waiter);
+      if (callerSignal) {
+        callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
     });
   }
 
   public reset(options?: BackendReadinessResetOptions): void {
-    this.clearWakingTimer();
-    if (this.sharedController) {
-      this.sharedController.abort();
-      this.sharedController = null;
+    const previousRun = this.activeRun;
+    if (previousRun) {
+      this.activeRun = null;
+      previousRun.canceledByReset = true;
+      previousRun.settled = true;
+      this.clearRunWakingTimer(previousRun);
+      this.drainWaiters(previousRun, (waiter) => waiter.onReset());
+      previousRun.controller.abort();
     }
-    this.inFlightPromise = null;
-    this.waiters = 0;
 
     if (options?.probeFn !== undefined) {
       this.probeFn = options.probeFn;

@@ -18,6 +18,7 @@ const TRADE_LIST_PROJECTION = {
   totalValuePaise: 1,
   costBasisSoldPaise: 1,
   realizedPnlPaise: 1,
+  quoteSnapshot: 1,
   executedAt: 1,
   createdAt: 1,
 } as const;

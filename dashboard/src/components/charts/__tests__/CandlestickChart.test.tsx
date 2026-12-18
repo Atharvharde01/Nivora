@@ -941,6 +941,7 @@ describe("CandlestickChart Component", () => {
 
   test("shows backend connecting/waking message inside chart container and auto-recovers once ready", async () => {
     jest.useFakeTimers();
+    let unmount: (() => void) | undefined;
     try {
       let now = 10_000;
       let allowReady = false;
@@ -962,7 +963,7 @@ describe("CandlestickChart Component", () => {
           data: mockIndexCandlesResponse,
         });
 
-      render(
+      const rendered = render(
         <AuthProvider autoBootstrap={false}>
           <AuthenticatedWrapper>
             <CandlestickChart
@@ -973,24 +974,36 @@ describe("CandlestickChart Component", () => {
           </AuthenticatedWrapper>
         </AuthProvider>
       );
+      unmount = rendered.unmount;
 
       await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
+        for (let i = 0; i < 8; i += 1) {
+          await Promise.resolve();
+        }
       });
 
       // Trigger waking state after initial transient failure
-      const wakePromise = backendReadiness.ensureReady();
+      let wakePromise!: Promise<void>;
       await act(async () => {
-        await Promise.resolve();
+        wakePromise = backendReadiness.ensureReady();
+        wakePromise.catch(() => {});
+        for (let i = 0; i < 8; i += 1) {
+          await Promise.resolve();
+        }
       });
       expect(screen.getByTestId("candlestick-canvas-container")).toBeInTheDocument();
       expect(screen.getByText(BACKEND_CONNECTING_MESSAGE)).toBeInTheDocument();
       expect(screen.queryByTestId("chart-error")).not.toBeInTheDocument();
 
+      // Advance deterministically past the first 2s retry and the 5s waking threshold
       await act(async () => {
-        now += 5_000;
-        jest.advanceTimersByTime(5_000);
+        now += 2_000;
+        jest.advanceTimersByTime(2_000);
+        for (let i = 0; i < 8; i += 1) {
+          await Promise.resolve();
+        }
+        now += 3_000;
+        jest.advanceTimersByTime(3_000);
         for (let i = 0; i < 8; i += 1) {
           await Promise.resolve();
         }
@@ -1006,15 +1019,99 @@ describe("CandlestickChart Component", () => {
           await Promise.resolve();
         }
         await wakePromise;
-        await Promise.resolve();
-        await Promise.resolve();
+        for (let i = 0; i < 8; i += 1) {
+          await Promise.resolve();
+        }
       });
 
       expect(getIndexCandlesSpy).toHaveBeenCalledTimes(2);
       expect(screen.queryByTestId("chart-error")).not.toBeInTheDocument();
     } finally {
+      unmount?.();
       resetBackendReadinessForTesting();
       jest.useRealTimers();
+    }
+  });
+
+  test("resets cleanly without unhandled CanceledError when cleanup interrupts an active readiness retry sleep", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    jest.useFakeTimers();
+
+    let unmount: (() => void) | undefined;
+    let probeCalls = 0;
+    let allowReady = false;
+    try {
+      resetBackendReadinessForTesting({
+        assumeReady: false,
+        wakingThresholdMs: 5_000,
+        initialRetryDelayMs: 2_000,
+        maxRetryDelayMs: 2_000,
+        maxWaitMs: 30_000,
+        probeFn: async () => {
+          probeCalls += 1;
+          return allowReady;
+        },
+      });
+
+      jest
+        .spyOn(MarketApi, "getIndexCandles")
+        .mockRejectedValueOnce(new BackendUnavailableError());
+
+      const rendered = render(
+        <AuthProvider autoBootstrap={false}>
+          <AuthenticatedWrapper>
+            <CandlestickChart
+              instrument={mockIndexInstrument}
+              interval="1m"
+              onIntervalChange={() => {}}
+            />
+          </AuthenticatedWrapper>
+        </AuthProvider>
+      );
+      unmount = rendered.unmount;
+
+      // Reproduce the exact cleanup sequence: unawaited ensureReady enters retry sleep
+      // and finally invokes resetBackendReadinessForTesting() before wakePromise is awaited.
+      await act(async () => {
+        void backendReadiness.ensureReady();
+        for (let i = 0; i < 8; i += 1) {
+          await Promise.resolve();
+        }
+      });
+      expect(probeCalls).toBe(1);
+      expect(screen.getByText(BACKEND_CONNECTING_MESSAGE)).toBeInTheDocument();
+    } finally {
+      unmount?.();
+      resetBackendReadinessForTesting();
+      jest.advanceTimersByTime(10_000);
+      jest.useRealTimers();
+    }
+
+    try {
+      for (let i = 0; i < 12; i += 1) {
+        await Promise.resolve();
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      expect(unhandled).toHaveLength(0);
+      expect(probeCalls).toBe(1);
+      expect(backendReadiness.getSnapshot().status).toBe("ready");
+
+      // A subsequent readiness cycle after interrupted cleanup still succeeds
+      allowReady = true;
+      resetBackendReadinessForTesting({
+        assumeReady: false,
+        probeFn: async () => allowReady,
+      });
+      await expect(backendReadiness.ensureReady()).resolves.toBeUndefined();
+      expect(backendReadiness.getSnapshot().status).toBe("ready");
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+      resetBackendReadinessForTesting();
     }
   });
 });

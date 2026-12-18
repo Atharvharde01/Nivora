@@ -43,6 +43,7 @@ import {
   AuthApi,
   getFrontendSignupUrl,
   MarketApi,
+  OrdersApi,
   PortfolioApi,
   resetRefreshDeduplicationForTesting,
   UserProfileApi,
@@ -408,6 +409,13 @@ describe("Dashboard Protected Routes, DisplayName & Session Lifecycle", () => {
 
   test("shows recoverable unavailable screen instead of redirecting when session bootstrap fails transiently", async () => {
     mockProtectedDataApis();
+    jest.spyOn(OrdersApi, "getOrders").mockResolvedValue({
+      success: true,
+      data: {
+        items: [],
+        pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+      },
+    });
     const refreshSpy = jest
       .spyOn(AuthApi, "refresh")
       .mockRejectedValueOnce(new BackendUnavailableError())

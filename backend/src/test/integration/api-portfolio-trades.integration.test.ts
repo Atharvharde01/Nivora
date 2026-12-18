@@ -281,7 +281,7 @@ describe("Task 27 — Trades & Portfolio REST APIs (Real Replica-Set Integration
       assert.equal(tradesJson.data.items.length, 2);
       assert.equal(tradesJson.data.items[0]._id, tradeId2); // Most recent first
       assert.equal(tradesJson.data.items[1]._id, tradeId1);
-      assert.equal(tradesJson.data.items[0].quoteSnapshot, undefined);
+      assert.ok(tradesJson.data.items[0].quoteSnapshot);
       assert.equal(tradesJson.data.items[0].idempotencyKey, undefined);
       assert.equal(tradesJson.data.items[0].__v, undefined);
 
