@@ -34,7 +34,7 @@ const FRONTEND_BUILD_DIR = path.join(REPO_ROOT, "frontend", "build");
 const DASHBOARD_BUILD_DIR = path.join(REPO_ROOT, "dashboard", "build");
 
 const SINGLE_ORIGIN = "https://nivora-demo.vercel.app";
-const RENDER_BACKEND_ORIGIN = "https://nivora-3it1.onrender.com";
+const RENDER_BACKEND_ORIGIN = "https://nivora-o792.onrender.com";
 const EVIL_ORIGIN = "https://evil.example";
 
 const FORBIDDEN_DIST_PATTERNS = [
@@ -760,6 +760,31 @@ describe("Single-Origin Vercel Reverse Proxy & Unified Deployment Integration", 
 
   it("executes full same-origin OTP, CSRF bootstrap, refresh rotation, portfolio API, reload, and logout through the reverse proxy", async () => {
     const email = "trader-single-origin@nivora.example";
+
+    // Backend root status endpoint returns 200 JSON while Vercel root remains frontend-only
+    const backendRootRes = await fetch(`${backendBaseUrl}/`);
+    assert.equal(backendRootRes.status, 200);
+    assert.match(backendRootRes.headers.get("content-type") || "", /^application\/json\b/i);
+    assert.equal(backendRootRes.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await backendRootRes.json(), {
+      success: true,
+      service: "NIVORA API",
+      status: "running",
+      message: "NIVORA backend is running successfully.",
+      endpoints: {
+        health: "/health",
+        liveness: "/health/live",
+        readiness: "/health/ready",
+      },
+    });
+
+    // Unknown backend route continues to return 404
+    const unknownBackendRes = await fetch(`${backendBaseUrl}/unknown-backend-route`);
+    assert.equal(unknownBackendRes.status, 404);
+    assert.deepEqual(await unknownBackendRes.json(), {
+      status: 404,
+      error: "Route not found: GET /unknown-backend-route",
+    });
 
     // Health endpoints through proxy
     const liveRes = await fetch(`${proxyBaseUrl}/health/live`);

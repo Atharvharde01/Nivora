@@ -166,4 +166,62 @@ describe("Request Timing Logging & Health Readiness Headers", () => {
       assert.deepEqual(body, { status: "ERROR", database: "disconnected" });
     });
   });
+
+  it("serves GET / root status with 200 JSON and Cache-Control: no-store without MongoDB while preserving 404 for unknown routes", async () => {
+    const app = createApp({
+      isProduction: true,
+      allowedOrigins: ["https://nivora-demo.vercel.app"],
+    });
+
+    await withServer(app, async (baseUrl) => {
+      const rootRes = await fetch(`${baseUrl}/`);
+      assert.equal(rootRes.status, 200);
+      assert.match(rootRes.headers.get("content-type") || "", /^application\/json\b/i);
+      assert.equal(rootRes.headers.get("cache-control"), "no-store");
+
+      const rawText = await rootRes.text();
+      for (const forbidden of [
+        "mongodb",
+        "MONGO_URL",
+        "JWT_ACCESS_SECRET",
+        "OTP_HMAC_SECRET",
+        "BREVO_API_KEY",
+        "CSRF_SECRET",
+      ]) {
+        assert.ok(
+          !rawText.toLowerCase().includes(forbidden.toLowerCase()),
+          `Root endpoint leaked sensitive token: ${forbidden}`
+        );
+      }
+
+      const rootBody = JSON.parse(rawText);
+      assert.deepEqual(rootBody, {
+        success: true,
+        service: "NIVORA API",
+        status: "running",
+        message: "NIVORA backend is running successfully.",
+        endpoints: {
+          health: "/health",
+          liveness: "/health/live",
+          readiness: "/health/ready",
+        },
+      });
+
+      const unknownGetRes = await fetch(`${baseUrl}/nonexistent-route`);
+      assert.equal(unknownGetRes.status, 404);
+      const unknownGetBody = await unknownGetRes.json();
+      assert.deepEqual(unknownGetBody, {
+        status: 404,
+        error: "Route not found: GET /nonexistent-route",
+      });
+
+      const postRootRes = await fetch(`${baseUrl}/`, { method: "POST" });
+      assert.equal(postRootRes.status, 404);
+      const postRootBody = await postRootRes.json();
+      assert.deepEqual(postRootBody, {
+        status: 404,
+        error: "Route not found: POST /",
+      });
+    });
+  });
 });

@@ -68,6 +68,18 @@ const asyncHandler = (fn: AsyncRouteHandler) => {
   };
 };
 
+const ROOT_STATUS_RESPONSE = {
+  success: true,
+  service: "NIVORA API",
+  status: "running",
+  message: "NIVORA backend is running successfully.",
+  endpoints: {
+    health: "/health",
+    liveness: "/health/live",
+    readiness: "/health/ready",
+  },
+} as const;
+
 const LEGACY_ENDPOINT_RETIRED_RESPONSE = {
   success: false,
   error: {
@@ -170,8 +182,15 @@ export function createApp(config: AppConfig): Express {
   app.use(noSqlSanitizer);
 
   // ==========================================
-  // 2. HEALTH CHECK ENDPOINTS (UPTIMEROBOT)
+  // 2. ROOT STATUS & HEALTH CHECK ENDPOINTS (UPTIMEROBOT)
   // ==========================================
+  // GET / - Backend service status endpoint (no database connection required)
+  app.get("/", (_req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.type("application/json");
+    res.status(200).json(ROOT_STATUS_RESPONSE);
+  });
+
   // GET /health/live - Process liveness probe
   app.get("/health/live", (_req: Request, res: Response) => {
     res.setHeader("Cache-Control", "no-store");

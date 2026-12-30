@@ -117,19 +117,19 @@
   "rewrites": [
     {
       "source": "/auth/:path*",
-      "destination": "https://nivora-3it1.onrender.com/auth/:path*"
+      "destination": "https://nivora-o792.onrender.com/auth/:path*"
     },
     {
       "source": "/api/:path*",
-      "destination": "https://nivora-3it1.onrender.com/api/:path*"
+      "destination": "https://nivora-o792.onrender.com/api/:path*"
     },
     {
       "source": "/health",
-      "destination": "https://nivora-3it1.onrender.com/health"
+      "destination": "https://nivora-o792.onrender.com/health"
     },
     {
       "source": "/health/:path*",
-      "destination": "https://nivora-3it1.onrender.com/health/:path*"
+      "destination": "https://nivora-o792.onrender.com/health/:path*"
     },
     {
       "source": "/dashboard",
